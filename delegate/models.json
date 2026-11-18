@@ -1,0 +1,96 @@
+{
+  "_readme": "Registry for the delegate skill. Edit here when a new model version ships (change 'id', and 'match' for agy); nothing else needs to change. 'efforts' are the NATIVE effort names each CLI accepts. Figures are vendor-reported or third-party as of 2026-11-15; treat as directional, not as a ranking.",
+  "models": {
+    "haiku": {
+      "aliases": ["haiku-5.5", "haiku-latest", "claude-haiku"],
+      "cli": "claude",
+      "id": "claude-haiku-5-5",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "default_effort": "medium",
+      "ctx": "1M",
+      "brief": "computer/browser use (OSWorld 2.1 72.4%); terminal agents (Terminal-Bench 4.0 39.2%); coding (CursorBench 48.4% at max effort)",
+      "notes": [
+        "Adaptive thinking: at lower effort levels the model may skip thinking on simple requests.",
+        "Inherits CLAUDE.md natively (same Claude Code harness as you).",
+        "Resume: the session id is chosen up front, so even a killed run can resume; transcripts persist, named delegate-<run>. Long context (checked 2026-11-17): ProgramBench, with episodes up to the 1M window, 82.0% (no per-length breakdown); AA-LCR 82.7%. Its provider cache lives only minutes.",
+        "Steer: live. The wrapper runs it with streaming input, so a message is injected after the tool call in progress and nothing is lost. A plain unframed mid-run message was ignored once at low effort; the wrapper's framing plus the report line works, so check the report for the acknowledgement."
+      ],
+      "bench": [
+        "OSWorld 2.1 offline: 72.4% (Haiku 4.5 15.7%, GPT-6 Luna 48.9%)",
+        "Terminal-Bench 4.0: 39.2% (vendor-reported)",
+        "CursorBench: 48.4% at max effort, 30.9% at low"
+      ],
+      "sources": ["anthropic.com/claude-haiku-5-5", "llm-stats.com Haiku 5.5 launch", "aicatchup.com Haiku 5.5"]
+    },
+    "gemini-flash": {
+      "aliases": ["gemini", "gemini-flash-latest", "gemini-3.8-flash", "flash"],
+      "cli": "agy",
+      "id": "gemini-3.8-flash",
+      "match": ["3.8", "flash"],
+      "efforts": ["low", "medium", "high"],
+      "default_effort": "medium",
+      "ctx": "1M",
+      "brief": "terminal and agentic coding (Terminal-Bench 2.1 90.8%); text, image, audio, video and PDF input",
+      "notes": [
+        "No 'minimal' level exists on 3.8 Flash; low is the floor.",
+        "Higher effort levels use more reasoning steps and more tool iterations.",
+        "Run through Antigravity (agy). Print mode has had silent-empty-stdout bugs without a TTY; the wrapper retries under a PTY automatically.",
+        "Resume: conversation id comes from the stream-json init event; usage counters in its output are cumulative across turns. Long context: AA-LCR 84%; Google reports GDM-MRCR v2 but the scores could not be extracted. Its card lists occasional slowness or timeouts as a known limitation. Caching is not guaranteed: a probe saw no cache reads on a resumed turn.",
+        "Steer: interrupt and resume. agy queues a message behind the running turn instead of injecting it, so the wrapper cuts the step in progress and resumes the conversation with the message; the worker is told to re-check the disk."
+      ],
+      "bench": [
+        "Terminal-Bench 2.1: 90.8% (3.7 Flash 81.6%)",
+        "Artificial Analysis Intelligence Index: 59 at high (3.7 Flash 56)",
+        "Released 2026-09-02, GA, based on 3.7 Flash"
+      ],
+      "sources": ["datacamp.com Gemini 3.8 Flash", "artificialanalysis.ai Gemini 3.8 Flash", "aicybr.com Gemini 3.8 Flash"]
+    },
+    "deepseek-flash": {
+      "aliases": ["deepseek", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "ds"],
+      "cli": "opencode",
+      "id": "opencode-go/deepseek-v4.1-flash",
+      "variant_map": {},
+      "efforts": ["low", "medium", "high", "max"],
+      "default_effort": "high",
+      "ctx": "1M",
+      "brief": "terminal and agentic coding (Terminal-Bench 2.1 90.6%, DeepSWE v1.1 74.2%); knowledge-intensive reasoning is lower (HLE 36.8%, no tools)",
+      "notes": [
+        "Native effort is a continuous 1-100 dial; OpenCode variant names for it are provider-specific.",
+        "The 1017 build supersedes the original V4.1 Flash.",
+        "The OpenCode model id is provider/model; confirm with 'delegate doctor' (EFFORT MAPPING AND ID ARE UNVERIFIED on this install).",
+        "Resume: sessionID comes from the first JSON event (sessions are created archived). Long context: AA-LCR 82.7% (1017 build, max). No MRCR for V4.1 Flash; the sibling V4 Flash 0731 scores 62.9% on MRCR 8-needle at 128K, well under the Gemini and GPT siblings. In a 120-run test it finished faster with its history than fresh (3.0 vs 6.8 min).",
+        "Steer: live, through opencode's service API (delivery steer): the worker takes it at its next step. The agent loop lives in the service and survives the death of `opencode run`, so the wrapper stops a killed worker with session.interrupt; without `opencode api` a timed-out worker may keep running."
+      ],
+      "bench": [
+        "Terminal-Bench 2.1: 90.6%; DeepSWE v1.1: 74.2% (max effort, vendor-reported, beats V4 Pro)",
+        "GPQA Diamond 90.9%; HLE 36.8% (no tools)",
+        "Artificial Analysis Intelligence Index: 39-40 at max effort",
+        "Open weights (MIT), 552B MoE, ~16B active"
+      ],
+      "sources": ["datacamp.com DeepSeek V4.1 Flash", "siliconflow.com DeepSeek V4.1 Flash", "llmreference.com DeepSeek V4.1 Flash", "yottalabs.ai Flash-1017 update"]
+    },
+    "gpt-sol": {
+      "aliases": ["gpt", "sol", "gpt-6.1-sol", "codex"],
+      "cli": "codex",
+      "id": "gpt-6.1-sol",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "default_effort": "medium",
+      "ctx": "1.05M",
+      "brief": "real-codebase software engineering (DeepSWE v1.1 75.2% at high); computer use (OSWorld 2.0 offline within 2.1 points of GPT-6 Astra at max effort)",
+      "notes": [
+        "Reasoning is always on; 'none' and 'minimal' are not supported.",
+        "DeepSWE v1.1: 75.2% at high, 71.9% at max.",
+        "Reads AGENTS.md natively; the wrapper tells it to read CLAUDE.md too.",
+        "Resume: session id comes from the codex stderr header; the sandbox is re-applied through -c sandbox_mode (exec resume has no -s). Long context: AA-LCR 84%; no MRCR published. In a 120-run test with 425K-token histories, continuing took 14 min against 2.7 fresh for the same delivery.",
+        "Steer: interrupt and resume. `codex exec` takes nothing mid-run (codex has `queue` and an app-server `turn/steer`, which the wrapper does not use), so the step in progress is cut off and the session resumes with the message. Not run live against the real CLI on 2026-11-17 (usage limit); offline tests and the other workers cover the same code."
+      ],
+      "bench": [
+        "DeepSWE v1.1: 75.2% at high (GPT-6 Astra 74.1%)",
+        "FrontierCode 1.1: 60.4%",
+        "Artificial Analysis Intelligence Index: 52 at max (Astra 53)",
+        "Released 2026-09-29"
+      ],
+      "sources": ["openai.com/index/introducing-gpt-6-1-sol", "datacamp.com GPT-6.1 Sol", "implicator.ai GPT-6.1 Sol", "deeplearning.ai The Batch"]
+    }
+  }
+}
