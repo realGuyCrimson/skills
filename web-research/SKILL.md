@@ -37,9 +37,10 @@ In this file, `ws` is shorthand for that whole command. Always quote the path (i
 | A company's logo, colors, fonts, socials | `ws brand <domain>` | context > firecrawl |
 | What the web said at a past date | `ws search --as-of 2026-03-01 "..."` | keenable only |
 | Many quick lookups in a loop | `ws search --fast "..."` | same chain, fastest modes (exa lite, parallel turbo, tavily fast, keenable realtime) |
+| What people are posting on X: a topic, an account's recent posts, a reply thread, trends | the `x-research` skill (the user runs it by hand, so they must be at the computer) | not a `ws` route; if they are away, `ws search --include x.com` (partial) |
 | `ws` printed `# ALL PROVIDERS FAILED` | native WebSearch / WebFetch | (none) |
 
-X (Twitter) searches, timelines and reply threads: use the `x-research` skill.
+**X (Twitter):** use the `x-research` skill (`C:/Users/evolv/.claude/skills/x-research/SKILL.md`). It shows ready-made Grok prompts in a card or window; the user runs them and pastes the replies back, and nothing automated touches X or Grok. It costs the user real effort, so first check whether `ws` is enough: `ws fetch <post URL>` reads one public post you already have a link to, and `ws search --include x.com` finds some indexed posts. Those two give partial coverage (few replies, no full timelines), so say so.
 
 Why this order: [reference/providers.md](reference/providers.md) has the benchmark evidence, each provider's strengths, limits and API notes. Read it when a route surprises you or you need a provider-specific option.
 

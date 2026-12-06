@@ -1,11 +1,27 @@
 ---
 name: delegate
-description: Hand well-specified bulk work (feature implementation after planning, writing/running tests from several angles, mechanical refactors, research sweeps) to cheaper worker models (Haiku 5.5, Gemini Flash, DeepSeek Flash, GPT Sol) through their native CLIs, while you plan, review and gate quality. Use once a plan exists and the next step is labor, not judgment.
+description: Hand work to two cheaper worker models through their own CLIs, DeepSeek V4.1 Flash (OpenCode) and Gemini 4 Hydrogen (Antigravity), while you plan and decide. Use BEFORE you do any of these yourself - implement an already-planned feature, make a bulk edit or mechanical refactor, write or run tests, review a worker's changes, drive a browser, or understand images, video, audio or PDFs. Also use when the user says delegate, worker, swarm, DeepSeek, Gemini, OpenCode or Antigravity. Not for web or social research (use web-research or last30days).
 ---
 
 # Delegate
 
 You orchestrate: plan, specify, decide. Workers do the labor. A worker runs in your current working directory and inherits the project's own instructions, so your prompt is the task only: no project background, no pasted files, no report-format instructions (the wrapper adds the worker contract and the report format).
+
+## Who does what
+
+The user's assignment. Follow it unless the user says otherwise.
+
+| work | `-m` | `-r` | tools (from the role) |
+|---|---|---|---|
+| Implement a planned feature | deepseek-flash | `build` | exec |
+| Bulk edits, mechanical refactors | deepseek-flash | `build` | exec |
+| Write and run tests | deepseek-flash and gemini | `test` | exec |
+| Review DeepSeek's work | gemini | `review` | read |
+| Browser tasks | deepseek-flash | `browse` | exec |
+| Understand images, video, audio, PDFs | gemini | `media` | read |
+
+- DeepSeek is the workhorse. The user treats it as almost free: split the work and run as many DeepSeek workers in parallel as it splits into, each in its own background call. Writers need disjoint files; test runs that share a port, database or build directory cannot overlap. Browser workers are the exception (see Browser).
+- Research (web, social) is not delegated: use `web-research` or `last30days`.
 
 Once per session, see what is available (installed workers, their effort levels, context windows):
 
@@ -21,36 +37,45 @@ Once per session, see what is available (installed workers, their effort levels,
 EOF
 ```
 
-- `-r build` (default; tools exec) implements a feature end to end. `test` (exec) attacks it without touching source. `review` (read) reports findings only.
-- `-t read|write|exec` overrides the role's tools. Grant the least that works.
+- `-r` sets the job and the report format: `build` (default) implements end to end, `test` attacks it without touching source, `review` reports findings only, `browse` operates a browser, `media` reports what is in files.
+- `-t read|write|exec` overrides the role's tools. Grant the least that works. `read` blocks file writes and shell commands; `write` edits files but runs no commands; `exec` is unrestricted, so a "do not modify" in a role is then only an instruction.
 - `-C DIR` sets the worker's directory. Default is the directory you are in now, which is almost always right; the header of the output echoes it as `cwd=`.
 - `-T SECS` is the worker's own time limit: default 1500 (25 minutes), the same for `run` and `resume`, and it applies to each worker process (a resume, or a steer that restarts the worker, gets a fresh limit). A worker that reaches it is killed and the header says `FAILED rc=124`. It is separate from the roughly 10-minute limit on foreground Bash calls below.
 - Output is one report block under a header that carries `run=ID turn=N`. A `NO-REPORT-BLOCK` or `FAILED` header means the run ended without a report: read the log path it prints or run `~/.claude/skills/delegate/scripts/delegate doctor`, then choose between resuming and a fresh worker (see Resume); do not retry blindly.
 - As soon as a run starts, the wrapper prints `[delegate] started run=ID ...` on stderr. In a background call that line is in the call's output while the worker is still working, and it is how you get the id to steer it (see Steer).
 - Foreground calls die at about 10 minutes. For long tasks or parallel workers, issue the calls with Bash `run_in_background` and collect results as they finish. A foreground call blocks you until the worker is done, so you cannot steer it.
 
-Before your first delegation in a session, read `~/.claude/skills/delegate/references/prompting.md` (short). For a model you have not used yet, `~/.claude/skills/delegate/scripts/delegate models ALIAS` prints its quirks and benchmarks.
+Before your first delegation in a session, read `~/.claude/skills/delegate/references/prompting.md` (short). Before you choose an effort, run `~/.claude/skills/delegate/scripts/delegate models ALIAS`: it prints raw scores per effort level, with the same benchmarks for both models, and the CLI's quirks.
 
 ## Effort
-`low` mechanical or fully specified edits, running a known command. `medium` standard feature work and test writing. `high` ambiguous bugs, adversarial testing, tricky logic. `xhigh`/`max` are the deepest reasoning settings; published results are not monotonic in effort (GPT-6.1 Sol, DeepSWE v1.1: 75.2% at high, 71.9% at max).
+`low` mechanical or fully specified edits, running a known command. `medium` standard feature work and test writing. `high` ambiguous bugs, adversarial testing, tricky logic. `xhigh`/`max` are the deepest reasoning settings; published scores do not always rise with effort (see `models ALIAS`).
 
 Note: User recommends `high` setting for everything in general.
 
 ## Loop
 1. Plan it yourself. Cut the work into standalone briefs, each ending in checkable acceptance criteria.
-2. Delegate the implementation. Parallel writers only on disjoint files.
-3. Delegate the testing: one to three `test` workers in parallel, each on a different angle, ideally a different model family than the implementer.
-4. Trust the reports. Decide from them: ship, or plan the fix and delegate it again with the failing repro quoted. Tiny fixes you may just do yourself.
+2. DeepSeek implements. Parallel writers only on disjoint files.
+3. Gemini reviews what DeepSeek did (`-r review`). In a git repository the wrapper hands a read-only reviewer the uncommitted `git status` and `git diff`; for committed work, or a review that has to run something, name the range and pass `-t exec`.
+4. DeepSeek and Gemini write and run tests (`-r test`), each on a different angle.
+5. Trust the reports. Decide from them: ship, or plan the fix and give DeepSeek a fresh brief with the failing repro quoted. Tiny fixes you may just do yourself.
+
+## Browser
+`-r browse` tells the worker to use the `browser-use` skill (`browser-harness`) that OpenCode has installed. It needs the Chrome the harness is configured for: here `BU_CDP_URL` points at port 9333. Check with `browser-harness --doctor`; if no browser answers, say so to the user.
+- One browser worker at a time: they share one browser connection and its current tab.
+- The browser may be signed in as the user. The brief states the exact actions allowed; purchases, messages, posts, deletions and submissions only when the user asked for them.
+
+## Media
+Name the files in the brief by path (`-r media`), with the questions to answer. Files outside the working directory work too. Checked on 2026-12-05 at low effort with a PNG, a PDF, a WAV recording and an MP4 with speech: one small file each, all answered correctly. Long or large files were not tried.
 
 ## Resume
 
 A fresh worker is the default; resuming is the exception you must be able to justify. What the evidence supports (numbers and sources: `~/.claude/skills/delegate/references/resuming.md`):
-- History is mostly dead weight when the task can be re-briefed from disk. In the one direct test on two of these workers (Sol, DeepSeek Flash; 300-440K-token histories) a fresh session delivered as completely as a resumed one, and Sol took 2.7 minutes against 14.
+- History is mostly dead weight when the task can be re-briefed from disk. In the one direct test (DeepSeek Flash and a model that is not a worker here; 300-440K-token histories) delivery was 3/3 either way for both; that other model was much faster fresh (2.7 minutes against 14), DeepSeek faster resumed (3.0 against 6.8).
 - A worker that went wrong keeps its wrong framing, and a picture of files that may have changed since.
-- Very long contexts degrade retrieval and reasoning, and long trajectories compound errors. Under about 100K tokens all four workers score within about six points of the best models on long-document reasoning, so this bites sessions that ran long.
+- Very long contexts degrade retrieval and reasoning, and long trajectories compound errors. Long-document scores per worker are in `references/resuming.md`.
 - Cost is not a reason: providers discount replayed history heavily while their cache is warm (it can expire within minutes).
 
-Resuming has a real benefit as well: the worker skips re-orienting (DeepSeek finished in 3.0 minutes with its history, 6.8 without).
+Resuming has a real benefit as well: the worker skips re-orienting.
 
 ```
 ~/.claude/skills/delegate/scripts/delegate resume RUN_ID [-T SECS] [-f FILE] <<'EOF'
@@ -84,7 +109,7 @@ EOF
 ```
 
 `RUN_ID` is on the `started run=...` line of the background call's output; `delegate runs` lists the running ones. The reply says how the message was delivered.
-- Default: the worker reads it at its next step, and nothing it did is lost. haiku and deepseek-flash take it live. gpt-sol and gemini-flash cannot take anything mid-run, so the wrapper interrupts them and resumes their session with the message: the step in progress is cut off and the resume counts as a turn.
+- Default: the worker reads it at its next step, and nothing it did is lost. deepseek-flash takes it live. gemini cannot take anything mid-run, so the wrapper interrupts it and resumes its session with the message: the step in progress is cut off and the resume counts as a turn.
 - `--now` interrupts the step in progress on any worker and resumes its session with the message. Use it when the step under way is wrong, harmful or long (a destructive command, a ten-minute test run that no longer matters), and to make a worker stop ("stop and write your report with what you have").
 
 Do not steer when:
@@ -92,7 +117,7 @@ Do not steer when:
 - It is separate work. Start another worker.
 - The worker is off track, looping, or misread the task. Steering adds to the context that went wrong: stop it and start fresh. Same when the change is big enough that the original brief no longer describes the task.
 
-A steer is a request, not a guarantee. The wrapper marks the message as overriding the earlier instructions and asks the worker to say in its report that it received it and what it did about it: look for that line (DEVIATIONS or OPEN) in the report, and treat a missing line as "not applied". In one early probe, a Haiku worker at low effort ignored a mid-run message that carried no such framing.
+A steer is a request, not a guarantee. The wrapper marks the message as overriding the earlier instructions and asks the worker to say in its report that it received it and what it did about it: look for that line (DEVIATIONS or OPEN) in the report, and treat a missing line as "not applied". In one early probe, a worker at low effort ignored a mid-run message that carried no such framing.
 
 Limits: a worker takes three messages per run, and a steer that restarts the worker counts against the turn limit. The wrapper refuses past either (`--force` overrides), and a run that needs more correction than that was briefed wrongly: start fresh. A message to a worker that has already finished is refused, or reported as not applied if the worker finished while it was in flight (`steer-undelivered=N` in the header); in either case pass the information on in a fresh brief.
 

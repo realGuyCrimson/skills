@@ -1,2 +1,4 @@
 synced/
 .env
+.trash/
+*/.env

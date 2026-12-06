@@ -1,13 +1,11 @@
 # delegate (Claude Code skill)
 
-Claude plans, reviews and gates quality. Cheaper models do the labor through their own CLIs, in the same working directory.
+Claude plans and decides. Two cheaper models do the labor through their own CLIs, in the same working directory. Who does what is in SKILL.md.
 
 | alias | CLI | model id (models.json) |
 |---|---|---|
-| haiku | `claude -p` | claude-haiku-5-5 |
-| gemini-flash | `agy -p` (Antigravity) | gemini-3.8-flash (slug auto-matched via `agy models`) |
 | deepseek-flash | `opencode run` | opencode-go/deepseek-v4.1-flash |
-| gpt-sol | `codex exec` | gpt-6.1-sol |
+| gemini | `agy -p` (Antigravity) | gemini-4-hydrogen (slug auto-matched via `agy models`) |
 
 ## Install
 
@@ -28,16 +26,18 @@ The skill sets no `allowed-tools`, so it neither restricts nor pre-approves anyt
 
 ## What Claude passes vs. what the script adds
 
-Claude passes: model, effort, role (build/test/review), optionally tools (read/write/exec) and `-C DIR`, and the task text on stdin. The worker's directory is `-C` if given, else the directory the command was launched from, which is Claude's own working directory (Claude Code's Bash tool starts the script there). The output header echoes it as `cwd=`.
-The script adds: the worker rules (no git changes, verify by running, take the conservative reading), the role's report format, a pointer to CLAUDE.md/AGENTS.md for non-Claude CLIs, then extracts the report block from the worker's output.
+Claude passes: model, effort, role (build/test/review/browse/media), optionally tools (read/write/exec) and `-C DIR`, and the task text on stdin. The worker's directory is `-C` if given, else the directory the command was launched from, which is Claude's own working directory (Claude Code's Bash tool starts the script there). The output header echoes it as `cwd=`.
+The script adds: the worker rules (no git changes, verify by running, take the conservative reading), the role's report format, a pointer to CLAUDE.md/AGENTS.md, and, for a review without a shell, a file holding `git status` and `git diff`; then it extracts the report block from the worker's output.
 
 Tool levels map per CLI:
 
-| tools | claude | codex | opencode (OPENCODE_PERMISSION) | agy |
-|---|---|---|---|---|
-| read | `--tools Read,Grep,Glob` | `-s read-only` | edit deny, bash deny | `--mode plan` |
-| write | + Edit,Write, acceptEdits | `-s workspace-write` | edit allow, bash deny | `--mode accept-edits` |
-| exec | + Bash allowed | workspace-write + network | edit allow, bash allow | `--dangerously-skip-permissions` |
+| tools | opencode | agy |
+|---|---|---|
+| read | `--agent delegate-read` (read, grep, glob only) | `--settings` deny `write_file(*)`, `command(*)` |
+| write | `--agent delegate-write` (no shell, no subagents) | `--mode accept-edits`, deny `command(*)` |
+| exec | default agent | `--dangerously-skip-permissions` |
+
+The two opencode agents are written by the wrapper to `~/.config/opencode/agents/delegate-{read,write}.md` when first needed (and rewritten if edited). opencode 2.x ignores permission environment variables sent to its background service, and `agy --mode plan` allows file writes, which is why neither is used. Checked live on 2026-12-05 (opencode 2.4.5, agy 1.5.25). agy's browser and MCP tools are not covered by these deny rules.
 
 Workers run unattended with real file and shell access in your working directory. `exec` on agy skips all permission prompts.
 
@@ -54,12 +54,10 @@ A resume continues the same CLI session with the same model, effort, tool level 
 
 | | session id taken from | resume runs |
 |---|---|---|
-| haiku (`claude`) | chosen by the wrapper (`--session-id`) | `claude -p --resume ID` |
-| gpt-sol (`codex`) | `session id:` line in the stderr header | `codex exec resume ID` (sandbox via `-c sandbox_mode`) |
 | deepseek-flash (`opencode`) | `sessionID` in the first `--format json` event | `opencode run -s ID` |
-| gemini-flash (`agy`) | `conversation_id` in the first `--output-format stream-json` event | `agy --conversation ID` |
+| gemini (`agy`) | `conversation_id` in the first `--output-format stream-json` event | `agy --conversation ID` |
 
-Side effects of making this possible: Claude worker transcripts are now kept (named `delegate-RUNID`) where they used to be skipped with `--no-session-persistence`; opencode and agy now run in JSON output modes, which the wrapper parses back into plain text (if no JSON is recognised it falls back to the raw output, and the run is just not resumable). `delegate doctor` warns if a CLI lacks the flags resume needs.
+Both CLIs run in JSON output modes, which the wrapper parses back into plain text (if no JSON is recognised it falls back to the raw output, and the run is just not resumable). `delegate doctor` warns if a CLI lacks the flags resume needs.
 
 ## Steer
 
@@ -71,14 +69,12 @@ A worker that is working can be sent a message, for new information or a new goa
 
 | | default delivery | `--now` |
 |---|---|---|
-| haiku (`claude`) | live: stdin is stream-json and stays open, so the message is injected after the tool call in progress | kill, then `claude -p --resume` with the message |
 | deepseek-flash (`opencode`) | live: `opencode api session.prompt` with `delivery: steer` | `session.interrupt`, kill, then `opencode run -s` with the message |
-| gpt-sol (`codex`) | interrupt and resume (`codex exec` takes nothing mid-run) | same |
-| gemini-flash (`agy`) | interrupt and resume (agy queues a message behind the running turn) | same |
+| gemini (`agy`) | interrupt and resume (agy queues a message behind the running turn) | same |
 
 How it works: `delegate steer` writes the message into `~/.claude/delegate/runs/RUNID.steer/`; the `delegate run`/`resume` process that owns the worker polls that inbox, delivers the message, and acknowledges it; `steer` prints the acknowledgement. The owner keeps a heartbeat file (`RUNID.hb`), so `steer` and `runs` can tell a running worker from a run whose delegate process died (`lost`). A message is limited to three per run and, when it needs a restart, to the turn limit; both lifted by `--force`. SKILL.md, "Steer", gives the rule for when to use it, and `references/steering.md` the mechanics, the evidence and the pitfalls.
 
-Side effects: `claude -p` now runs with streaming input and output (`--input-format stream-json --output-format stream-json --verbose --replay-user-messages`), parsed back into text; if the installed `claude` lacks those flags it falls back to the old plain-text mode and steering restarts the worker. The wrapper now stops an opencode worker through the service API (`opencode api session.interrupt`) when it kills it, because opencode's agent loop survives the death of `opencode run` (before this a timed-out opencode worker kept working). A delegate process that receives SIGTERM/SIGINT stops its worker too.
+The wrapper stops an opencode worker through the service API (`opencode api session.interrupt`) when it kills it, because opencode's agent loop survives the death of `opencode run`. A delegate process that receives SIGTERM/SIGINT stops its worker too.
 
 ## Maintenance
 

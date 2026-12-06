@@ -2,7 +2,7 @@
 """delegate: run one task on a cheaper worker model through its native CLI.
 
   delegate models [--brief | <alias>]
-  delegate run -m MODEL -e EFFORT [-r build|test|review] [-t read|write|exec] [-C DIR] [-T SECS] [-f FILE] < task
+  delegate run -m MODEL -e EFFORT [-r build|test|review|browse|media] [-t read|write|exec] [-C DIR] [-T SECS] [-f FILE] < task
   delegate resume RUN_ID [-T SECS] [-f FILE] [--force] < optional follow-up
   delegate steer RUN_ID [--now] [--force] [--wait SECS] [-f FILE] < message for the running worker
   delegate runs [-n N]
@@ -45,12 +45,12 @@ RUNS_DIR = Path(os.environ.get("DELEGATE_RUNS_DIR", Path.home() / ".claude" / "d
 GUARD_ENV = "DELEGATE_ACTIVE"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 START, END = "=== REPORT ===", "=== END REPORT ==="
-ROLE_TOOLS = {"build": "exec", "test": "exec", "review": "read"}
+ROLE_TOOLS = {"build": "exec", "test": "exec", "review": "read", "browse": "exec", "media": "read"}
 TOOL_RANK = {"read": 0, "write": 1, "exec": 2}
 MAX_TURNS = 3  # the first run plus two resumes; beyond that start a fresh worker (context degradation)
 MAX_STEERS = 3  # messages sent to one run; more means the brief was wrong, so start a fresh worker
 HEARTBEAT_STALE = 20  # a running wrapper touches its heartbeat every second; older means the wrapper died
-STEER_LIVE = ("claude", "opencode")  # CLIs that take a message mid-run; the others are interrupted and resumed
+STEER_LIVE = ("opencode",)  # CLIs that take a message mid-run; the others are interrupted and resumed
 RUN_ID = re.compile(r"^[0-9a-f]{6}$")
 STOP = threading.Event()  # set by SIGTERM/SIGINT: the wrapper stops its worker and exits
 # What the previous turn looked like, worded for the worker when a session is resumed.
@@ -98,6 +98,23 @@ FINDINGS: one entry per issue: severity (high|med|low) | file:line | what is wro
 CHECKED: what you examined
 NOT CHECKED: what you did not examine
 {END}""",
+    "browse": f"""ROLE: browser operator. Use your browser-use skill (the browser-harness CLI). Work in a tab you open and close only tabs you opened. Do not sign in, buy, send, post, delete or submit anything the task does not explicitly ask for; stop at passwords, MFA and consent prompts. If the browser cannot be reached, report the exact error and stop.
+Finish with exactly one block in this format (it is machine-extracted):
+{START}
+STATUS: done | partial | blocked
+RESULT: what the task asked you to find or do
+VISITED: one line per page: url - what you did there
+VERIFIED: one line per check: what you checked -> what you saw
+OPEN: anything unfinished, blocked or uncertain, or "none"
+{END}""",
+    "media": f"""ROLE: media analyst. Do not modify any files. Open each file with your own file viewing tool. Report only what you actually see or hear; if a file cannot be opened or something is unclear, say so instead of guessing.
+Finish with exactly one block in this format (it is machine-extracted):
+{START}
+STATUS: done | partial | blocked
+ANSWER: what the task asked about each file
+EVIDENCE: one line per claim: file (page, timestamp or region) - what is there
+UNCLEAR: what you could not open, see or hear reliably, or "none"
+{END}""",
 }
 
 
@@ -142,50 +159,23 @@ def kill_group(p, sig=signal.SIGTERM):
         pass
 
 
-def pump(stream, buf, on_line, state):
-    """Reader thread: collect a worker's output line by line; `on_line` follows it as it arrives."""
+def pump(stream, buf):
+    """Reader thread: collect a worker's output line by line."""
     try:
         for line in iter(stream.readline, ""):
             buf.append(line)
-            if on_line:
-                try:
-                    on_line(line, state)
-                except Exception:  # noqa: BLE001  (a parsing slip must not stop the collection)
-                    pass
     except (OSError, ValueError):
         pass
 
 
-def feed(p, text, keep, state):
+def feed(p, text):
     """Write the prompt to the worker's stdin off the main thread, so a worker that is slow to read cannot
-    stall the wrapper's loop. With keep=True stdin stays open for later steering messages."""
-    lock = state.get("lock")
-    if lock:
-        lock.acquire()
+    stall the wrapper's loop."""
     try:
         p.stdin.write(text)
-        p.stdin.flush()
-        if not keep:
-            p.stdin.close()
-    except (OSError, ValueError):
-        pass
-    finally:
-        if lock:
-            lock.release()
-
-
-def close_stdin(p, state):
-    lock = state.get("lock")
-    if lock and not lock.acquire(timeout=1):
-        return
-    try:
-        state["closed"] = True
         p.stdin.close()
     except (OSError, ValueError):
         pass
-    finally:
-        if lock:
-            lock.release()
 
 
 def stop_group(p):
@@ -205,7 +195,6 @@ def run_pipe(cmd, stdin_text, env, timeout, cwd=None, ctl=None, a=None):
     """Run a worker with its output collected while it runs. Returns (rc, out, err, reason); `reason` is None
     for a worker that ended by itself, else 'timeout', 'restart' (a steering message needs the worker
     interrupted) or 'stop' (this wrapper was told to terminate)."""
-    live = (a or {}).get("live")
     try:
         p = subprocess.Popen(
             cmd, stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
@@ -213,15 +202,13 @@ def run_pipe(cmd, stdin_text, env, timeout, cwd=None, ctl=None, a=None):
             encoding="utf-8", errors="replace", cwd=cwd, **GROUP)
     except FileNotFoundError:
         return 127, "", f"{cmd[0]}: command not found", None
-    state = live["state"]() if live and live.get("state") else {}
     out, err = [], []
-    readers = [threading.Thread(target=pump, args=(p.stdout, out, live.get("line") if live else None, state), daemon=True),
-               threading.Thread(target=pump, args=(p.stderr, err, None, state), daemon=True)]
+    readers = [threading.Thread(target=pump, args=(p.stdout, out), daemon=True),
+               threading.Thread(target=pump, args=(p.stderr, err), daemon=True)]
     for t in readers:
         t.start()
     if stdin_text is not None:
-        threading.Thread(target=feed, args=(p, stdin_text, bool(live and live.get("keep_stdin")), state),
-                         daemon=True).start()
+        threading.Thread(target=feed, args=(p, stdin_text), daemon=True).start()
     deadline, reason = time.time() + timeout, None
     while p.poll() is None:
         if time.time() >= deadline:
@@ -229,11 +216,9 @@ def run_pipe(cmd, stdin_text, env, timeout, cwd=None, ctl=None, a=None):
         elif STOP.is_set():
             reason = "stop"
         elif ctl:
-            reason = ctl.tick(p, a, state, lambda: "".join(out), lambda: "".join(err))
+            reason = ctl.tick(a, lambda: "".join(out), lambda: "".join(err))
         if reason:
             break
-        if live and live.get("settled") and not state.get("closed") and live["settled"](state):
-            close_stdin(p, state)  # the worker has finished and nothing is waiting for it: let it exit
         time.sleep(0.2)
     if reason:
         stop_group(p)
@@ -266,7 +251,7 @@ def run_pty(cmd, env, timeout, cwd=None, ctl=None, a=None):
         elif STOP.is_set():
             reason = "stop"
         elif ctl:
-            reason = ctl.tick(p, a, {}, lambda: b"".join(chunks).decode("utf-8", "replace"), lambda: "")
+            reason = ctl.tick(a, lambda: b"".join(chunks).decode("utf-8", "replace"), lambda: "")
         if reason:
             kill_group(p, signal.SIGTERM)
             time.sleep(1)
@@ -322,8 +307,7 @@ def attempt(cmd, stdin=None, env=None, use_pty=False, parse=None, sid=None, live
     """One way of invoking a worker CLI. `parse(out, err) -> (text, session_id, error)` turns raw output
     into the worker's final text plus the CLI's own session id; `sid` is an id known before launch.
     `live` (optional) lets a steering message reach the running worker without restarting it:
-    {"send": fn(p, state, sid, text, seq) -> (ok, note), plus for a worker fed through stdin "keep_stdin",
-    "state", "line" and "settled"}. `halt(sid, env)` (optional) stops the session itself, for CLIs whose agent
+    {"send": fn(sid, text) -> (ok, note)}. `halt(sid, env)` (optional) stops the session itself, for CLIs whose agent
     loop outlives the process that started it."""
     return {"cmd": cmd, "stdin": stdin, "env": env or {}, "pty": use_pty, "parse": parse or parse_plain, "sid": sid,
             "live": live, "halt": halt}
@@ -344,13 +328,6 @@ def json_events(out):
                 continue
             if isinstance(ev, dict):
                 yield ev
-
-
-def parse_codex(out, err):
-    # `codex exec` prints "session id: <uuid>" in the header it writes to stderr, before any work starts,
-    # so the id survives a timeout kill.
-    hit = re.search(r"^session id:\s*([0-9a-fA-F-]{8,})", clean(err) + "\n" + clean(out), re.M)
-    return out, (hit.group(1) if hit else None), ""
 
 
 def parse_opencode(out, err):
@@ -386,86 +363,6 @@ def parse_agy(out, err):
         if START in cand:
             return cand, sid, errmsg
     return (final or streamed), sid, errmsg
-
-
-def parse_claude(out, err):
-    """`claude -p --output-format stream-json`: the final text is the result event(s); a worker killed before
-    its result is read from the assistant messages instead."""
-    sid, results, texts, errs, seen = None, [], [], [], False
-    for ev in json_events(out):
-        seen = True
-        sid = sid or ev.get("session_id")
-        if ev.get("type") == "assistant":
-            for c in (ev.get("message") or {}).get("content") or []:
-                if isinstance(c, dict) and c.get("type") == "text" and c.get("text"):
-                    texts.append(c["text"])
-        elif ev.get("type") == "result":
-            r = ev.get("result") if isinstance(ev.get("result"), str) else ""
-            if r:
-                results.append(r)
-            if ev.get("is_error"):
-                errs.append(r or str(ev.get("subtype") or "error"))
-    if not seen:
-        return out, None, ""
-    return "\n".join(results or texts), sid, "; ".join(errs)
-
-
-# ---- live steering: claude takes extra messages on stdin (stream-json), opencode through its service API.
-def claude_msg(text):
-    return json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
-
-
-def claude_state():
-    # last: what the worker did most recently (start | busy | result); pending: steer numbers written to stdin
-    # whose replay (the worker's acknowledgement that it took the message) has not been seen yet.
-    return {"lock": threading.Lock(), "last": "start", "pending": set(), "closed": False, "result_at": 0.0}
-
-
-def claude_line(line, st):
-    line = line.strip()
-    if not line.startswith("{"):
-        return
-    ev = json.loads(line)
-    kind = ev.get("type")
-    if kind == "user" and ev.get("isReplay"):
-        c = (ev.get("message") or {}).get("content")
-        if isinstance(c, list):
-            c = " ".join(str(b.get("text", "")) for b in c if isinstance(b, dict))
-        hit = re.search(r"STEER #(\d+) FROM THE ORCHESTRATOR", str(c))
-        if hit:
-            st["pending"].discard(int(hit.group(1)))
-        st["last"] = "busy"
-    elif kind == "result":
-        st["last"], st["result_at"] = "result", time.time()
-    elif kind == "assistant":
-        st["last"] = "busy"
-
-
-def claude_settled(st):
-    """True once the worker has answered everything sent to it, so stdin can close and it can exit. A steer
-    whose replay never shows up (an older CLI) must not keep the worker open forever: give up after 20 s."""
-    if st["last"] != "result":
-        return False
-    return not st["pending"] or time.time() - st["result_at"] > 20
-
-
-def claude_send(p, st, sid, text, seq):
-    lock = st["lock"]
-    if not lock.acquire(timeout=2):
-        return False, "the worker is not reading its input"
-    try:
-        if st["closed"] or p.stdin is None or p.stdin.closed or claude_settled(st):
-            return False, "late"
-        st["pending"].add(seq)
-        try:
-            p.stdin.write(claude_msg(text))
-            p.stdin.flush()
-        except (OSError, ValueError):
-            st["pending"].discard(seq)
-            return False, "late"
-        return True, "the worker reads it at its next step"
-    finally:
-        lock.release()
 
 
 def shim_target(shim_text):
@@ -516,7 +413,7 @@ def opencode_api(op, sid, body=None, timeout=30):
     return r.returncode == 0, clean(r.stdout + r.stderr).strip()
 
 
-def opencode_send(p, st, sid, text, seq):
+def opencode_send(sid, text):
     ok, msg = opencode_api("session.prompt", sid, {"text": text, "delivery": "steer"})
     if ok and '"data"' in msg:
         return True, "the worker reads it at its next step"
@@ -529,6 +426,53 @@ def opencode_halt(sid, env):
     opencode_api("session.interrupt", sid)
 
 
+# Tool levels. opencode v2 ignores permission environment variables sent to its background service, so `read`
+# and `write` are agents the wrapper installs in opencode's config; `exec` is opencode's default agent.
+# An unknown agent name is an error, so a missing file cannot fall back to full access.
+OPENCODE_AGENTS = {
+    "read": """---
+description: Used by the delegate skill for read-only workers (-t read). Written by the skill; edits are overwritten.
+mode: primary
+permissions:
+  - { action: "*", resource: "*", effect: deny }
+  - { action: read, resource: "*", effect: allow }
+  - { action: read, resource: "*.env", effect: ask }
+  - { action: read, resource: "*.env.*", effect: ask }
+  - { action: read, resource: "*.env.example", effect: allow }
+  - { action: grep, resource: "*", effect: allow }
+  - { action: glob, resource: "*", effect: allow }
+  - { action: external_directory, resource: "*", effect: allow }
+---
+""",
+    "write": """---
+description: Used by the delegate skill for workers that edit files but run no commands (-t write). Written by the skill; edits are overwritten.
+mode: primary
+permissions:
+  - { action: shell, resource: "*", effect: deny }
+  - { action: subagent, resource: "*", effect: deny }
+---
+""",
+}
+# agy: deny rules passed for one session only. `--mode plan` is not used: it lets files be written.
+AGY_DENY = {"read": ["write_file(*)", "command(*)"], "write": ["command(*)"]}
+
+
+def opencode_agent(tools):
+    """Install (or refresh) the agent that enforces `tools`; returns its name."""
+    name = f"delegate-{tools}"
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    path = base / "opencode" / "agents" / f"{name}.md"
+    try:
+        if not path.is_file() or path.read_text(encoding="utf-8") != OPENCODE_AGENTS[tools]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"{name}.{os.getpid()}.tmp")
+            tmp.write_bytes(OPENCODE_AGENTS[tools].encode("utf-8"))
+            os.replace(tmp, path)
+    except OSError as e:
+        die(f"cannot write {path}, which enforces -t {tools} for opencode: {e}")
+    return name
+
+
 def prompt_file(prompt):
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     path = RUNS_DIR / f"{uuid.uuid4().hex[:10]}.prompt.md"
@@ -538,61 +482,19 @@ def prompt_file(prompt):
     return path
 
 
-# Every adapter takes ctx: {"run_id": ..., "resume": <native session id or None>, "ephemeral": bool}.
+# Every adapter takes ctx: {"run_id": ..., "resume": <native session id or None>}.
 # Resuming re-applies the same model, effort and tool level: the CLIs do not carry those over.
-def a_claude(m, effort, tools, prompt, ctx):
-    # The session id is chosen here (--session-id), so it is known even if the worker is killed mid-run.
-    sid = ctx.get("resume") or str(uuid.uuid4())
-    cmd = ["claude", "-p", "--model", m["id"], "--effort", effort]
-    if ctx.get("resume"):
-        cmd += ["--resume", sid]
-    elif ctx.get("ephemeral"):
-        cmd += ["--no-session-persistence"]
-        sid = None
-    else:
-        cmd += ["--session-id", sid, "--name", f"delegate-{ctx.get('run_id', 'run')}"]
-    if tools == "read":
-        cmd += ["--tools", "Read,Grep,Glob"]
-    elif tools == "write":
-        cmd += ["--tools", "Read,Grep,Glob,Edit,Write", "--permission-mode", "acceptEdits"]
-    else:
-        cmd += ["--allowedTools", "Bash,Read,Grep,Glob,Edit,Write", "--permission-mode", "acceptEdits"]
-    h = probe(["claude", "--help"])
-    if "--input-format" in h and "--replay-user-messages" in h:
-        # Streaming input keeps stdin open, so a steering message can reach the worker while it works; the
-        # replayed user messages in the output tell the wrapper when the worker has taken one.
-        cmd += ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages"]
-        live = {"keep_stdin": True, "state": claude_state, "line": claude_line, "settled": claude_settled,
-                "send": claude_send}
-        return [attempt(cmd, stdin=claude_msg(prompt), parse=parse_claude, sid=sid, live=live)]
-    return [attempt(cmd, stdin=prompt, sid=sid)]
-
-
-def a_codex(m, effort, tools, prompt, ctx):
-    sandbox = "read-only" if tools == "read" else "workspace-write"
-    cfg = ["-c", f'model_reasoning_effort="{effort}"', "-c", 'approval_policy="never"']
-    if ctx.get("resume"):  # `exec resume` has no -s; the sandbox is set through config
-        cmd = ["codex", "exec", "resume", ctx["resume"], "-m", m["id"]] + cfg + \
-              ["-c", f'sandbox_mode="{sandbox}"', "--skip-git-repo-check"]
-    else:
-        cmd = ["codex", "exec", "-m", m["id"]] + cfg + ["-s", sandbox, "--skip-git-repo-check"]
-        if ctx.get("ephemeral"):
-            cmd += ["--ephemeral"]
-    if tools == "exec":
-        cmd += ["-c", "sandbox_workspace_write.network_access=true"]
-    return [attempt(cmd + ["-"], stdin=prompt, parse=parse_codex, sid=ctx.get("resume"))]
-
-
 def a_opencode(m, effort, tools, prompt, ctx):
-    perm = {"read": {"edit": "deny", "bash": "deny"},
-            "write": {"edit": "allow", "bash": "deny"},
-            "exec": {"edit": "allow", "bash": "allow"}}[tools]
     variant = m.get("variant_map", {}).get(effort, effort)
     helptext = probe(["opencode", "run", "--help"])
     if "--variant" in helptext or not helptext:
         cmd = ["opencode", "run", "-m", m["id"], "--variant", variant]
     else:  # newer opencode: provider/model#variant
         cmd = ["opencode", "run", "-m", f"{m['id']}#{variant}"]
+    if tools != "exec":
+        if helptext and "--agent" not in helptext:
+            die(f"this opencode has no `run --agent`, so -t {tools} cannot be enforced; use another worker")
+        cmd += ["--agent", opencode_agent(tools)]
     # JSON events carry the session id from the first event on, so a killed run is still resumable.
     if "--format" in helptext:
         cmd += ["--format", "json"]
@@ -612,8 +514,7 @@ def a_opencode(m, effort, tools, prompt, ctx):
                "and the required report format. Your final message must end with the report block it specifies.")
     # The service API is how a message reaches a running session and how a session is stopped for real.
     api = "operation" in probe(["opencode", "api", "--help"])
-    return [attempt(cmd + [msg, "-f", str(prompt_file(prompt))], env={"OPENCODE_PERMISSION": json.dumps(perm)},
-                    parse=parse_opencode, sid=ctx.get("resume"),
+    return [attempt(cmd + [msg, "-f", str(prompt_file(prompt))], parse=parse_opencode, sid=ctx.get("resume"),
                     live={"send": opencode_send} if api else None, halt=opencode_halt if api else None)]
 
 
@@ -624,7 +525,7 @@ def agy_slug(m, effort=None):
         return m["id"]
     want = [w.lower() for w in m.get("match", [])]
     hits = [t for t in tokens if want and all(w in t.lower() for w in want)]
-    if effort:  # some agy builds bake the effort into the slug (e.g. gemini-3.8-flash-high)
+    if effort:  # some agy builds bake the effort into the slug (e.g. gemini-4-hydrogen-high)
         exact = [t for t in hits if t.lower().endswith("-" + effort.lower())]
         if exact:
             return min(exact, key=len)
@@ -635,12 +536,15 @@ def a_agy(m, effort, tools, prompt, ctx):
     base = ["agy", "--model", agy_slug(m, effort), "--effort", effort]
     if ctx.get("resume"):
         base += ["--conversation", ctx["resume"]]
-    if tools == "read":
-        base += ["--mode", "plan"]
-    elif tools == "write":
-        base += ["--mode", "accept-edits"]
-    else:
+    if tools == "exec":
         base += ["--dangerously-skip-permissions"]
+    else:
+        helptext = probe(["agy", "--help"])
+        if helptext and "--settings" not in helptext:
+            die(f"this agy has no --settings, so -t {tools} cannot be enforced; update agy")
+        if tools == "write":
+            base += ["--mode", "accept-edits"]
+        base += ["--settings", json.dumps({"permissions": {"deny": AGY_DENY[tools]}})]
     # stream-json prints the conversation id in its first event, so a killed run is still resumable.
     base += ["--output-format", "stream-json"]
     sid = ctx.get("resume")
@@ -651,7 +555,7 @@ def a_agy(m, effort, tools, prompt, ctx):
     ]
 
 
-ADAPTERS = {"claude": a_claude, "codex": a_codex, "opencode": a_opencode, "agy": a_agy}
+ADAPTERS = {"opencode": a_opencode, "agy": a_agy}
 
 
 # ---------------------------------------------------------------- report handling
@@ -669,7 +573,7 @@ def prune_logs():
     cutoff = time.time() - 14 * 86400
     try:
         for f in list(RUNS_DIR.glob("*.log")) + list(RUNS_DIR.glob("*.prompt.md")) + list(RUNS_DIR.glob("*.json")) \
-                + list(RUNS_DIR.glob("*.hb")):
+                + list(RUNS_DIR.glob("*.hb")) + list(RUNS_DIR.glob("*.diff")):
             if f.stat().st_mtime < cutoff:
                 f.unlink()
         for d in RUNS_DIR.glob("*.steer"):
@@ -910,7 +814,7 @@ class Steer:
             self.rec["session"] = sid
             save_quiet(self.rec)
 
-    def tick(self, p, a, state, get_out, get_err):
+    def tick(self, a, get_out, get_err):
         self.inbox.beat()
         self.remember_session(a, get_out, get_err)
         for msg in self.inbox.fresh():
@@ -918,7 +822,7 @@ class Steer:
             sid = self.session_id(a, get_out, get_err)
             live = a.get("live") if a else None
             if live and not msg.get("now"):
-                ok, note = live["send"](p, state, sid, framed, seq)
+                ok, note = live["send"](sid, framed)
                 if ok:
                     self.applied(seq, "live", note)
                 elif note == "late":
@@ -939,9 +843,37 @@ class Steer:
 
 
 # ---------------------------------------------------------------- run
-def build_prompt(task, role, cli):
-    rules = RULES + ("\n" + CONVENTIONS if cli != "claude" else "")
-    return f"TASK:\n{task.strip()}\n\n{rules}\n\n{REPORTS[role]}\n"
+def git_text(workdir, *args):
+    try:
+        r = subprocess.run([exe("git"), "-C", str(workdir), "--no-optional-locks", "-c", "core.quotepath=false", *args],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def review_changes(workdir, rid):
+    """A reviewer without a shell cannot run git, so save the uncommitted changes where it can read them.
+    Returns the note for its prompt, or '' when there is nothing to show."""
+    status = git_text(workdir, "status", "--short", "--untracked-files=all", "--", ".")
+    if not status or not status.strip():
+        return ""
+    diff = git_text(workdir, "diff", "--no-ext-diff", "HEAD", "--", ".")
+    if diff is None:  # a repository with no commit yet
+        diff = "".join(git_text(workdir, "diff", "--no-ext-diff", *x, "--", ".") or "" for x in (["--cached"], []))
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    path = RUNS_DIR / f"{rid}.diff"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(f"# git status --short\n{status}\n# git diff\n{diff}")
+    return (f"UNCOMMITTED CHANGES: `git status` and `git diff` of your directory, taken as you started, are in "
+            f"{path} . Read that file; open untracked files (marked ??) directly.")
+
+
+def build_prompt(task, role, context=""):
+    context = f"{context}\n\n" if context else ""
+    return f"TASK:\n{task.strip()}\n\n{context}{RULES}\n{CONVENTIONS}\n\n{REPORTS[role]}\n"
 
 
 def build_resume_prompt(rec, follow_up, turn):
@@ -962,7 +894,7 @@ Outcome = namedtuple("Outcome", "cmd rc out err text sid errmsg reason")
 def execute(m, effort, tools, prompt, timeout, env_extra=None, cwd=None, ctx=None, ctl=None):
     attempts = ADAPTERS[m["cli"]](m, effort, tools, prompt, ctx or {})
     base = dict(os.environ)
-    base.pop("CLAUDECODE", None)  # nested `claude -p` refuses to start when this is set
+    base.pop("CLAUDECODE", None)  # a worker is not a Claude Code session
     base[GUARD_ENV] = "1"
     base.update(env_extra or {})
     used, rc, out, err, text, sid, errmsg, reason = None, 1, "", "no attempt could run", "", None, "", None
@@ -979,7 +911,8 @@ def execute(m, effort, tools, prompt, timeout, env_extra=None, cwd=None, ctx=Non
             if a.get("halt") and sid:
                 a["halt"](sid, env)
             break
-        if not (rc == 0 and not clean(text).strip()):
+        # Retry only a CLI that said nothing at all: once a session exists, running the task again would repeat it.
+        if not (rc == 0 and not clean(text).strip() and not psid):
             break
     return Outcome(used or [m["cli"]], rc, out, err, text, sid, errmsg, reason)
 
@@ -1021,9 +954,10 @@ def cmd_run(args):
     if not task.strip():
         die("empty task")
     workdir = resolve_dir(args.dir)
-    prompt = build_prompt(task, role, m["cli"])
     prune_logs()
     rid = new_run_id()
+    context = review_changes(workdir, rid) if role == "review" and tools != "exec" else ""
+    prompt = build_prompt(task, role, context)
     rec = {"run_id": rid, "model": key, "cli": m["cli"], "effort": effort, "tools": tools, "role": role,
            "cwd": str(workdir), "session": None, "turns": 0, "outcome": None, "rc": None, "secs": 0,
            "created": int(time.time()), "updated": int(time.time()), "logs": []}
@@ -1107,7 +1041,8 @@ def run_turn(rec, m, prompt, timeout, ctx, turn):
     if report is None:
         raw = clean(o.text).strip()
         if not raw:
-            raw = o.errmsg or "(no output at all from the worker; if this is agy, run: delegate doctor --live)"
+            raw = (o.errmsg or clean(o.err).strip()
+                   or "(no output at all from the worker; if this is agy, run: delegate doctor --live)")
         print(f"{head} NO-REPORT-BLOCK log={log}{hint}\n(worker did not emit a report block; last 4000 chars of raw output follow)\n{raw[-4000:]}")
         sys.exit(0)
     print(f"{head} ok log={log}\n{report}")
@@ -1257,14 +1192,14 @@ def cmd_models(args):
         key, m = resolve(reg, args.alias)
         print(f"{key}  ({m['cli']} -> {m['id']})  ctx {m['ctx']}")
         print("efforts: " + " ".join(e + ("*" if e == m["default_effort"] else "") for e in m["efforts"]) + "   (* default)")
-        print("use: " + m["brief"])
+        print("scores: " + m["brief"])
         print("steer: " + steer_summary(m))
         print("notes:\n" + "\n".join(f"  - {n}" for n in m["notes"]))
         print("bench:\n" + "\n".join(f"  - {b}" for b in m["bench"]))
         return
     ok = {k: m for k, m in reg.items() if available(m)}
     missing = [f"{k} (needs '{m['cli']}')" for k, m in reg.items() if k not in ok]
-    print(f"{'alias':<15} {'efforts (*=default)':<34} {'ctx':<7} use")
+    print(f"{'alias':<15} {'efforts (*=default)':<34} {'ctx':<7} scores")
     for k, m in ok.items():
         print(fmt_row(k, m))
     if missing:
@@ -1293,6 +1228,8 @@ def cmd_doctor(args):
                 cands = [l for l in listing.splitlines() if "deepseek" in l.lower() and "flash" in l.lower()]
                 warn.append(f"model id '{m['id']}' not in `opencode models`" + (f"; candidates: {', '.join(cands[:5])}" if cands else ""))
             runhelp = probe(["opencode", "run", "--help"])
+            if "--agent" not in runhelp:
+                warn.append("opencode run lacks --agent: -t read and -t write cannot be enforced")
             if "--file" not in runhelp:
                 warn.append("opencode run lacks --file")
             if "--session" not in runhelp or "--format" not in runhelp:
@@ -1306,33 +1243,19 @@ def cmd_doctor(args):
             h = probe(["agy", "--help"])
             if "--effort" not in h:
                 warn.append("agy lacks --effort (needs v1.1.5+)")
+            if "--settings" not in h:
+                warn.append("agy lacks --settings: -t read and -t write cannot be enforced")
             if "--conversation" not in h or "--output-format" not in h:
                 warn.append("resume unavailable: agy lacks --conversation/--output-format")
             notes.append("steer: interrupt + resume")
             if pty is None:
                 notes.append("no PTY fallback on this OS")
-        elif cli == "claude":
-            h = probe(["claude", "--help"])
-            if "--effort" not in h:
-                warn.append("claude lacks --effort")
-            if "--session-id" not in h or "--resume" not in h:
-                warn.append("resume unavailable: claude lacks --session-id/--resume")
-            if "--input-format" in h and "--replay-user-messages" in h:
-                notes.append("steer: live (stream-json input)")
-            else:
-                notes.append("steer: restart only (claude lacks --input-format/--replay-user-messages)")
-        elif cli == "codex":
-            if "--sandbox" not in probe(["codex", "exec", "--help"]):
-                warn.append("codex exec lacks --sandbox")
-            if "resume" not in probe(["codex", "exec", "resume", "--help"]).lower():
-                warn.append("resume unavailable: codex exec has no `resume` subcommand")
-            notes.append("steer: interrupt + resume")
         if args.live:
-            o = execute(m, m["efforts"][0], "read", "Reply with the single word OK.", 180, ctx={"ephemeral": True})
+            o = execute(m, m["efforts"][0], "read", "Reply with the single word OK.", 180)
             if o.rc != 0 or "OK" not in clean(o.text):
                 warn.append(f"live ping failed rc={o.rc}: {(clean(o.err) or clean(o.text)).strip()[-200:] or 'no output'}")
             else:
-                notes.append("live ping ok" + ("" if o.sid or m["cli"] == "claude" else "; no session id seen (resume would be unavailable)"))
+                notes.append("live ping ok" + ("" if o.sid else "; no session id seen (resume would be unavailable)"))
         bad += bool(warn)
         print(f"{'WARN' if warn else 'ok  '} {key}: {path} | {' | '.join(notes)}" + "".join(f"\n       ! {w}" for w in warn))
     sys.exit(1 if bad else 0)

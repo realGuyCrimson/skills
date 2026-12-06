@@ -39,6 +39,14 @@ KNOWN GOOD: happy-path unit tests in tests/export.test.ts already pass.
 
 Name what to look for (correctness against the plan, error handling, security-relevant input handling, dead code) and the scope (a diff range or file list). Reviewers report; you decide.
 
+## Browser briefs (role browse)
+
+Give the start URL, the steps or the facts to bring back, the shape of the result, and exactly which actions are allowed to change anything (default: none). Say which login it may rely on, and where to stop.
+
+## Media briefs (role media)
+
+Give each file's path and the questions to answer about it. Ask for timestamps (audio, video) or page numbers (PDF) when you will need to check a claim.
+
 ## Steer messages (to a worker that is still working)
 
 The worker already has the brief and knows where it is in the task, so send only the change (see SKILL.md, Steer).
