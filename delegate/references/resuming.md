@@ -20,7 +20,7 @@ Raw scores by effort level, from the benchleader.com model pages (fetched 2026-1
 | worker | window | AA-LCR v1.1 | MLCR |
 |---|---|---|---|
 | gemini | 1M | low n/p, medium n/p, high n/p, xhigh n/p | low 22.2%, medium 20.0%, high 27.2%, xhigh 21.1% |
-| deepseek-flash | 1M | low n/p, medium n/p, high n/p, max 82.7% | low n/p, medium n/p, high n/p, max 26.7% |
+| deepseek | 1M | low n/p, medium n/p, high n/p, max 82.7% | low n/p, medium n/p, high n/p, max 26.7% |
 
 ## Caching
 
@@ -44,7 +44,7 @@ Guards, each overridden by `--force`: a run that ended with a report is refused;
 
 | worker | session id is | resume runs | notes |
 |---|---|---|---|
-| deepseek-flash (`opencode`) | `sessionID` in the first `--format json` event | `opencode run -s ID` | First turn creates the session archived and titled `delegate-RUNID`. Replies are read from the `text` events. |
+| deepseek (`opencode`) | `sessionID` in the first `--format json` event | `opencode run -s ID` | First turn creates the session archived and titled `delegate-RUNID`. Replies are read from the `text` events. |
 | gemini (`agy`) | `conversation_id` in the first `--output-format stream-json` event | `agy --conversation ID` | Replies come from the `result` event, falling back to the streamed text. Usage counters in the output are cumulative across turns. |
 
 If a CLI never printed an id (a crash before startup), the header says `resumable=no` and `delegate resume` refuses.

@@ -34,7 +34,7 @@
       ],
       "sources": ["benchleader.com/models/gemini-4-hydrogen", "swe-marathon.org"]
     },
-    "deepseek-flash": {
+    "deepseek": {
       "aliases": ["deepseek", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "ds"],
       "cli": "opencode",
       "id": "opencode-go/deepseek-v4.1-flash",

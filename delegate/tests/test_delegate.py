@@ -227,7 +227,7 @@ class T(unittest.TestCase):
         for gone in ("haiku", "gpt-luna", "codex", "gpt"):
             r, c = self.run_d("run", "-m", gone, "-e", "low")
             self.assertEqual(r.returncode, 2, gone)
-            self.assertIn("choices: gemini, deepseek-flash", r.stderr)
+            self.assertIn("choices: gemini, deepseek", r.stderr)
             self.assertEqual(c, [])
 
     def test_opencode_tool_levels_are_agents(self):
@@ -300,7 +300,7 @@ class T(unittest.TestCase):
             self.assertNotIn("UNCOMMITTED CHANGES", c[0]["stdin"])
 
     def test_opencode(self):
-        reg = json.loads((SCRIPT.parent.parent / "models.json").read_text())["models"]["deepseek-flash"]
+        reg = json.loads((SCRIPT.parent.parent / "models.json").read_text())["models"]["deepseek"]
         r, c = self.run_d("run", "-m", "deepseek", "-e", "max", "-t", "write")
         self.assertIn("STATUS: done", r.stdout)  # report pulled out of the JSON events
         a = c[0]["args"]
@@ -366,7 +366,7 @@ class T(unittest.TestCase):
         try:
             e = dict(os.environ, PATH=f"{self.bin}:/usr/bin:/bin")
             r = subprocess.run([sys.executable, str(SCRIPT), "models", "--brief"], capture_output=True, text=True, env=e)
-            self.assertIn("deepseek-flash", r.stdout)
+            self.assertIn("deepseek", r.stdout)
             self.assertNotIn("\ngemini", r.stdout)
             self.assertIn("not installed: gemini", r.stdout)
         finally:
@@ -390,7 +390,7 @@ class T(unittest.TestCase):
         e = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
         r = subprocess.run(["bash", str(LAUNCHER), "models", "--brief"], capture_output=True, text=True, env=e)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("deepseek-flash", r.stdout)
+        self.assertIn("deepseek", r.stdout)
         r = subprocess.run(["bash", str(LAUNCHER), "run", "-m", "gemini", "-e", "low"], input="x", capture_output=True, text=True,
                            env=dict(e, FAKE_REC=str(self.rec), DELEGATE_RUNS_DIR=str(Path(self.tmp.name) / "runs2")))
         self.assertIn("STATUS: done", r.stdout)
@@ -401,7 +401,7 @@ class T(unittest.TestCase):
         self.assertIn("SWE-Marathon", r.stdout)
         self.assertNotIn("$$", r.stdout)
         r = subprocess.run([sys.executable, str(SCRIPT), "doctor"], capture_output=True, text=True, env=dict(e, FAKE_REC=str(self.rec)))
-        self.assertIn("deepseek-flash", r.stdout)
+        self.assertIn("deepseek", r.stdout)
         self.assertNotIn("resume unavailable", r.stdout)
         self.assertNotIn("cannot be enforced", r.stdout)
 
@@ -414,7 +414,7 @@ class T(unittest.TestCase):
         a = c[0]["args"]
         self.assertEqual(a[a.index("--title") + 1], f"delegate-{rid}")
         self.assertEqual((rec["model"], rec["effort"], rec["tools"], rec["role"], rec["outcome"], rec["turns"]),
-                         ("deepseek-flash", "low", "write", "build", "ok", 1))
+                         ("deepseek", "low", "write", "build", "ok", 1))
         self.assertEqual(oct((self.runs / f"{rid}.json").stat().st_mode & 0o777), "0o600")
 
     def test_resume_after_timeout(self):

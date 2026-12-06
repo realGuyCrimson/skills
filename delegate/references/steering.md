@@ -18,7 +18,7 @@ What the worker receives, live or in the resumed prompt:
 
 | worker | default delivery | mechanism | what is lost | `--now` |
 |---|---|---|---|---|
-| deepseek-flash (`opencode`) | live | `opencode api session.prompt --param sessionID=ID --data '{"text": ..., "delivery": "steer"}'` against opencode's background service; the worker takes it at its next step (`"queue"` would park it until the loop ends). | nothing | `opencode api session.interrupt`, kill the client, resume (`opencode run -s ID`) |
+| deepseek (`opencode`) | live | `opencode api session.prompt --param sessionID=ID --data '{"text": ..., "delivery": "steer"}'` against opencode's background service; the worker takes it at its next step (`"queue"` would park it until the loop ends). | nothing | `opencode api session.interrupt`, kill the client, resume (`opencode run -s ID`) |
 | gemini (`agy`) | interrupt and resume | agy accepts stream-json input but queues a message behind the running turn: in the probe the turn finished with the old answer and the message ran afterwards as a second turn. That is not a steer. | the step in progress | same as the default |
 
 "Next step" means after the tool call the worker is in. A message sent while a ten-minute test run is executing waits for that run; use `--now` when it cannot wait. An interrupted step is killed (its process group, and for opencode the service session as well); the resumed worker is told that a step may have been cut off half-way and to check the disk. In two of the live tests the resumed worker re-ran steps it had already done, to be safe.
@@ -28,7 +28,7 @@ A restart is a resume: it starts a new worker process (a fresh `-T`), adds a tur
 ## What was verified
 
 - Probes of each CLI (a four-step task with 7-8 second steps, a message after the first step). opencode: a second `opencode run -s ID` and the API `session.prompt` with `delivery: steer` both reached the running loop at the next step; `session.interrupt` stopped it. agy: queued, as above.
-- Through the wrapper on Windows, same task, "result.txt must say BETA, not ALPHA" sent mid-run: deepseek-flash live, deepseek-flash `--now`, and a Gemini model by restart. All wrote BETA and said in their report that they had received the steer. One run per path, trivial task: it shows the paths work, not how reliably a worker obeys. The gemini restart path was repeated on Gemini 4 Hydrogen on 2026-12-05 with the same result.
+- Through the wrapper on Windows, same task, "result.txt must say BETA, not ALPHA" sent mid-run: deepseek live, deepseek `--now`, and a Gemini model by restart. All wrote BETA and said in their report that they had received the steer. One run per path, trivial task: it shows the paths work, not how reliably a worker obeys. The gemini restart path was repeated on Gemini 4 Hydrogen on 2026-12-05 with the same result.
 - A worker can ignore a message. In the first probe a worker at low effort was sent a plain "use BETA in your final reply" and still answered ALPHA. The wrapper's framing and the request to acknowledge it in the report exist because of that; read the report for the acknowledgement.
 - 45 offline tests with fake CLIs cover the protocol, each CLI's path, the limits, the late and lost cases and termination (`tests/test_delegate.py`).
 

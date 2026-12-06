@@ -13,14 +13,14 @@ The user's assignment. Follow it unless the user says otherwise.
 
 | work | `-m` | `-r` | tools (from the role) |
 |---|---|---|---|
-| Implement a planned feature | deepseek-flash | `build` | exec |
-| Bulk edits, mechanical refactors | deepseek-flash | `build` | exec |
-| Write and run tests | deepseek-flash and gemini | `test` | exec |
+| Implement a planned feature | deepseek | `build` | exec |
+| Bulk edits, mechanical refactors | deepseek | `build` | exec |
+| Write and run tests | deepseek and gemini | `test` | exec |
 | Review DeepSeek's work | gemini | `review` | read |
-| Browser tasks | deepseek-flash | `browse` | exec |
+| Browser tasks | deepseek | `browse` | exec |
 | Understand images, video, audio, PDFs | gemini | `media` | read |
 
-- DeepSeek is the workhorse. The user treats it as almost free: split the work and run as many DeepSeek workers in parallel as it splits into, each in its own background call. Writers need disjoint files; test runs that share a port, database or build directory cannot overlap. Browser workers are the exception (see Browser).
+- DeepSeek is the workhorse. Split the work and run as many DeepSeek workers in parallel as it splits into, each in its own background call. Writers need disjoint files; test runs that share a port, database or build directory cannot overlap. Browser workers are the exception (see Browser).
 - Research (web, social) is not delegated: use `web-research` or `last30days`.
 
 Once per session, see what is available (installed workers, their effort levels, context windows):
@@ -109,7 +109,7 @@ EOF
 ```
 
 `RUN_ID` is on the `started run=...` line of the background call's output; `delegate runs` lists the running ones. The reply says how the message was delivered.
-- Default: the worker reads it at its next step, and nothing it did is lost. deepseek-flash takes it live. gemini cannot take anything mid-run, so the wrapper interrupts it and resumes its session with the message: the step in progress is cut off and the resume counts as a turn.
+- Default: the worker reads it at its next step, and nothing it did is lost. deepseek takes it live. gemini cannot take anything mid-run, so the wrapper interrupts it and resumes its session with the message: the step in progress is cut off and the resume counts as a turn.
 - `--now` interrupts the step in progress on any worker and resumes its session with the message. Use it when the step under way is wrong, harmful or long (a destructive command, a ten-minute test run that no longer matters), and to make a worker stop ("stop and write your report with what you have").
 
 Do not steer when:

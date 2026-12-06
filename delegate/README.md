@@ -4,7 +4,7 @@ Claude plans and decides. Two cheaper models do the labor through their own CLIs
 
 | alias | CLI | model id (models.json) |
 |---|---|---|
-| deepseek-flash | `opencode run` | opencode-go/deepseek-v4.1-flash |
+| deepseek | `opencode run` | opencode-go/deepseek-v4.1-flash |
 | gemini | `agy -p` (Antigravity) | gemini-4-hydrogen (slug auto-matched via `agy models`) |
 
 ## Install
@@ -54,7 +54,7 @@ A resume continues the same CLI session with the same model, effort, tool level 
 
 | | session id taken from | resume runs |
 |---|---|---|
-| deepseek-flash (`opencode`) | `sessionID` in the first `--format json` event | `opencode run -s ID` |
+| deepseek (`opencode`) | `sessionID` in the first `--format json` event | `opencode run -s ID` |
 | gemini (`agy`) | `conversation_id` in the first `--output-format stream-json` event | `agy --conversation ID` |
 
 Both CLIs run in JSON output modes, which the wrapper parses back into plain text (if no JSON is recognised it falls back to the raw output, and the run is just not resumable). `delegate doctor` warns if a CLI lacks the flags resume needs.
@@ -69,7 +69,7 @@ A worker that is working can be sent a message, for new information or a new goa
 
 | | default delivery | `--now` |
 |---|---|---|
-| deepseek-flash (`opencode`) | live: `opencode api session.prompt` with `delivery: steer` | `session.interrupt`, kill, then `opencode run -s` with the message |
+| deepseek (`opencode`) | live: `opencode api session.prompt` with `delivery: steer` | `session.interrupt`, kill, then `opencode run -s` with the message |
 | gemini (`agy`) | interrupt and resume (agy queues a message behind the running turn) | same |
 
 How it works: `delegate steer` writes the message into `~/.claude/delegate/runs/RUNID.steer/`; the `delegate run`/`resume` process that owns the worker polls that inbox, delivers the message, and acknowledges it; `steer` prints the acknowledgement. The owner keeps a heartbeat file (`RUNID.hb`), so `steer` and `runs` can tell a running worker from a run whose delegate process died (`lost`). A message is limited to three per run and, when it needs a restart, to the turn limit; both lifted by `--force`. SKILL.md, "Steer", gives the rule for when to use it, and `references/steering.md` the mechanics, the evidence and the pitfalls.
