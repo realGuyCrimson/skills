@@ -7,13 +7,17 @@ const src = new URL(me.src);
 const BASE = src.origin;
 const TOKEN = src.searchParams.get("t") || "";
 const IN_WINDOW = me.dataset.window === "1";
+const COARSE = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+let TOUCH = false;  // remote card on a touch screen
 const root = document.getElementById("xr-relay");
 if (!root || root.dataset.ready) return;
 root.dataset.ready = "1";
 
 const CSS = `
-.xr{font-size:14px;line-height:1.5;color:var(--foreground);display:flex;flex-direction:column;gap:10px}
+.xr{font-size:14px;line-height:1.5;color:var(--foreground);display:flex;flex-direction:column;gap:10px;max-width:100%;min-width:0}
 .xr *{box-sizing:border-box}
+.xr a{color:var(--ring);overflow-wrap:anywhere}
+.xr-open{font-size:13px;align-self:center}
 .xr [hidden]{display:none!important}
 .xr-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .xr-push{margin-left:auto}
@@ -70,6 +74,8 @@ const CSS = `
 .xr-body textarea.raw{height:150px;resize:vertical;margin-top:8px}
 .xr-banner{padding:10px 12px;border-radius:8px;background:var(--destructive-surface);color:var(--destructive-foreground)}
 @media (max-width:480px){.xr button{min-height:40px}.xr-name{flex-wrap:wrap}.xr-body{padding-left:0}}
+@media (max-width:400px){.xr-seg{width:100%}.xr-seg button{flex:1 1 auto}}
+@media (pointer:coarse){.xr.xr-remote textarea,.xr.xr-remote input[type=text],.xr.xr-remote textarea.drop{font-size:16px}}
 `;
 
 const el = (tag, cls, text) => {
@@ -126,16 +132,79 @@ function flash(button, text) {
   button._t = setTimeout(() => { button.textContent = button.dataset.label; }, 2200);
 }
 
-/* the frame may not write the clipboard itself, so the relay does it */
+function promptText(kind, index) {
+  if (kind === "prompt") return index === null ? S.combined_prompt : S.requests[index].prompt;
+  if (kind === "continue") return index === null ? S.continue_all : S.requests[index].continue_prompt;
+  if (kind === "more" && index !== null) return S.requests[index].more_prompt;
+  return "";
+}
+
+function targetUrl() {
+  return (S.targets && S.targets[S.target]) || "https://grok.com/";
+}
+
+function manualHint(failed) {
+  if (TOUCH) return failed ? "Could not copy. Long-press to copy the selected text."
+                            : "Long-press to copy the selected text.";
+  return failed ? "Could not set the clipboard. Press Ctrl+C on the selected text."
+                : "Press Ctrl+C on the selected text.";
+}
+
+function execCopy(text) {
+  try {
+    const t = document.createElement("textarea");
+    t.value = text;
+    t.setAttribute("readonly", "");
+    t.style.position = "fixed";
+    t.style.top = "-1000px";
+    t.style.left = "-1000px";
+    document.body.appendChild(t);
+    t.focus();
+    t.select();
+    t.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    t.remove();
+    return ok;
+  } catch (e) { return false; }
+}
+
+function showManual(text, failed) {
+  ui.manual.hidden = false;
+  ui.manualMsg.textContent = manualHint(failed);
+  ui.manualText.value = text;
+  ui.manualText.select();
+}
+
+/* remote: copy in this browser, synchronously in the click, then tell the relay which is current */
+function copyRemote(kind, index, openGrok, button) {
+  const text = promptText(kind, index);
+  lastCopied = index;
+  ui.manual.hidden = true;
+  send("/api/copy", { kind, index, open: false }).catch(() => {});
+  // Grok opens only once the text is on the clipboard: leaving the page first can lose the copy
+  const copied = () => {
+    if (openGrok) window.open(targetUrl(), "_blank", "noopener");
+    flash(button, openGrok ? "Copied, now paste in Grok" : "Copied");
+  };
+  const failed = () => {
+    showManual(text, false);
+    flash(button, "Select and copy");
+  };
+  // execCommand first: it is synchronous, so it still counts as part of the tap if it works
+  if (execCopy(text)) return copied();
+  if (!navigator.clipboard || !navigator.clipboard.writeText) return failed();
+  navigator.clipboard.writeText(text).then(copied, failed);
+}
+
+/* on the laptop the relay writes the clipboard; a remote card does it in its own browser */
 async function copyOut(kind, index, openGrok, button) {
+  if (S && S.remote) return copyRemote(kind, index, openGrok, button);
   ui.manual.hidden = true;
   try {
     const r = await send("/api/copy", { kind, index, open: openGrok });
     lastCopied = index;
     if (r.ok) return flash(button, openGrok ? "Copied, now paste in Grok" : "Copied");
-    ui.manual.hidden = false;
-    ui.manualText.value = r.text;
-    ui.manualText.select();
+    showManual(r.text, true);
   } catch (e) { flash(button, "Failed"); say(ui.result, "bad", e.message); }
 }
 
@@ -280,6 +349,10 @@ function paint() {
   ui.modes.hidden = !many;
   ui.modes.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === S.mode)));
   ui.targets.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === S.target)));
+  ui.openLink.href = targetUrl();
+  ui.openLink.hidden = !S.remote;
+  ui.openCard.href = S.link || "#";
+  ui.openCard.hidden = !S.remote || IN_WINDOW || !S.link;
   ui.askHint.textContent = all
     ? `One prompt covers all ${S.requests.length} requests. Paste it into Grok and press Enter.`
     : many ? "Use Copy & open on each request below, then paste it into Grok and press Enter."
@@ -309,11 +382,18 @@ function build() {
   document.head.append(style);
   root.removeAttribute("style");
   root.className = "xr";
+  TOUCH = !!S.remote && COARSE;
+  root.classList.toggle("xr-remote", !!S.remote);
 
   ui.purpose = el("p", "xr-purpose xr-muted");
   ui.liveDot = el("span", "xr-dot ok");
   ui.liveText = el("span", "", "Your agent is waiting");
   const top = add(el("div", "xr-row"), ui.purpose, add(el("div", "xr-live xr-push"), ui.liveDot, ui.liveText));
+
+  ui.openCard = el("a", "xr-muted", "Open this card in your browser");
+  ui.openCard.target = "_blank";
+  ui.openCard.rel = "noopener noreferrer";
+  ui.openCard.hidden = !S.remote || IN_WINDOW || !S.link;
 
   ui.banner = el("div", "xr-banner");
   ui.banner.setAttribute("role", "alert");
@@ -337,21 +417,29 @@ function build() {
   ui.copyOpen = btn("primary", "Copy prompt and open Grok", () => copyOut("prompt", null, true, ui.copyOpen));
   ui.copyOnly = btn("quiet", "Copy only", () => copyOut("prompt", null, false, ui.copyOnly));
   ui.contAll = btn("", 'Cut off? Copy "continue"', () => copyOut("continue", null, false, ui.contAll));
-  const askRow = add(el("div", "xr-row"), ui.copyOpen, ui.copyOnly, ui.contAll);
+  ui.openLink = el("a", "xr-open", "Open Grok");
+  ui.openLink.target = "_blank";
+  ui.openLink.rel = "noopener noreferrer";
+  ui.openLink.hidden = !S.remote;
+  ui.openLink.href = targetUrl();
+  const askRow = add(el("div", "xr-row"), ui.copyOpen, ui.copyOnly, ui.contAll, ui.openLink);
   askRow.style.marginTop = "10px";
   ui.prompt = el("pre");
   ui.prompt.tabIndex = 0;
   ui.see = add(el("details"), el("summary", "", "See the prompt"), ui.prompt);
   ui.manualText = el("textarea");
   ui.manualText.rows = 5;
-  ui.manual = add(el("div", "xr-note"), el("div", "xr-msg warn", "Could not set the clipboard. Press Ctrl+C on the selected text."), ui.manualText);
+  ui.manualMsg = el("div", "xr-msg warn", manualHint(true));
+  ui.manual = add(el("div", "xr-note"), ui.manualMsg, ui.manualText);
   ui.manual.hidden = true;
   const ask = add(el("div", "xr-box"),
     add(el("div", "xr-row"), el("h2", "", "Ask Grok"), ui.modes, ui.targets),
     ui.askHint, askRow, ui.see, ui.manual);
 
   ui.drop = el("textarea", "drop");
-  ui.drop.placeholder = "Click here and press Ctrl+V. Each reply finds its own request.";
+  ui.drop.placeholder = TOUCH
+    ? "Tap here, then paste Grok's reply. Each reply finds its own request."
+    : "Click here and press Ctrl+V. Each reply finds its own request.";
   ui.drop.setAttribute("aria-label", "Paste Grok's reply");
   ui.drop.spellcheck = false;
   ui.drop.addEventListener("paste", e => { e.preventDefault(); deliver(pasted(e.clipboardData)); });
@@ -378,10 +466,10 @@ function build() {
     if (empty && armed !== "send") { armed = "send"; return paint(); }
     finish("submit");
   });
-  ui.send.title = "Ctrl+Enter";
+  ui.send.title = TOUCH ? "Send" : "Ctrl+Enter";
   const foot = add(el("div", "xr-row"), ui.stop, ui.summary, ui.send);
 
-  root.replaceChildren(top, ui.banner, ask, drop, list, foot);
+  root.replaceChildren(top, ui.openCard, ui.banner, ask, drop, list, foot);
 }
 
 async function finish(kind) {

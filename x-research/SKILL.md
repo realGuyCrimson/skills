@@ -1,6 +1,6 @@
 ---
 name: x-research
-description: X (Twitter) research relayed by hand through the user. Shows a card inline in the T3 Code thread (or a popup window elsewhere) with structured Grok prompts; the user runs them in Grok and pastes the replies back, which are checked and returned to you verbatim. Use when a task needs what people are posting on X - posts on a topic, an account's recent posts, a post with its replies, specific posts word for word, profiles, X articles or trends. Needs the user at the computer that runs the agent. Nothing automated touches X or Grok.
+description: X (Twitter) research relayed by hand through the user. Shows a card inline in the T3 Code thread (or a popup window elsewhere) with structured Grok prompts; the user runs them in Grok and pastes the replies back, which are checked and returned to you verbatim. Use when a task needs what people are posting on X - posts on a topic, an account's recent posts, a post with its replies, specific posts word for word, profiles, X articles or trends. Works in T3 Code on the computer running the agent; a phone on the same Tailscale tailnet can open the card too. Nothing automated touches X or Grok.
 ---
 
 # X research (human relay)
@@ -25,7 +25,7 @@ You write what you need, a card appears, **the user** copies the prompt into Gro
 
 Use this whenever you have `html_render` (`mcp__t3-code__html_render`; load it with ToolSearch if deferred). `XR` below is `python "C:/Users/evolv/.claude/skills/x-research/scripts/xr.py"`.
 
-1. Prepare, in the foreground. It prints a session id and a few lines of HTML:
+1. Prepare, in the foreground. It prints a session id, a `link:` (or `link: none (reason)`), and a few lines of HTML:
    ```bash
    XR prepare <<'EOF'
    { ...the spec... }
@@ -36,7 +36,7 @@ Use this whenever you have `html_render` (`mcp__t3-code__html_render`; load it w
    XR serve <session>
    ```
 3. Call `html_render` with `title: "X research relay"`, `height: 480`, and `html` set to the printed HTML, copied exactly. It is a stub that loads the card from the relay, so any changed character breaks it. The preview tools cannot reach the relay: do not use them to check it.
-4. Wait on the background command (`t3_background_wait` with its task id) and end your turn with one line. Do not poll.
+4. Wait on the background command (`t3_background_wait` with its task id) and end your turn with one line. Include the card's URL as a markdown link, so a phone on the tailnet can open it: take it from the `link:` line `serve` logged (read its output once; the one from `prepare` is only the expected URL). If it says `link: none`, leave the link out.
 5. When it exits, read its output.
 
 ## Elsewhere: a popup window
@@ -47,7 +47,7 @@ XR ask <<'EOF'
 EOF
 ```
 
-Run it in the background with the same timeout, and tell the user the window is open. If stderr says no window could open, give them the `wizard:` link.
+Run it in the background with the same timeout, and tell the user the window is open. The log also has a `link:` for a phone on the tailnet, or `link: none (reason)`. If stderr says no window could open, give them the `wizard:` link.
 
 ## Templates
 
@@ -81,7 +81,8 @@ Exit codes: `0` sent · `2` sent but all skipped · `3` the user stopped (or clo
 
 - Pasted text is saved as it arrives. To reopen a session: `XR prepare --resume <session>`, then serve and render as above, or for the popup `XR serve <session> --window`. Do it only if the user wants to. `XR show <session>` prints it.
 - Sessions live in `~/.x-research-relay/sessions/*.json`. Search there before asking the user to fetch the same thing twice.
-- The card talks to `127.0.0.1`, so it works only in T3 Code on the computer running the agent. From a phone or another machine it says it cannot connect: give the prompts with `send_to_user` (`XR prompts`), have them paste the replies into the chat, and apply the same cautions.
+- Another device (a phone on the same Tailscale tailnet) can open the `link:` URL. It needs Tailscale switched on and logged in to the same tailnet; the relay publishes its own port with `tailscale serve`. On that device the card copies in its own browser and opens Grok there, never on this laptop. `XR_REMOTE=off` turns this off.
+- If `link: none`, or the device is not on the tailnet, fall back to today's way: give the prompts with `send_to_user` (`XR prompts`), have them paste the replies into the chat, and apply the same cautions.
 
 ## Rules
 
@@ -92,4 +93,4 @@ Exit codes: `0` sent · `2` sent but all skipped · `3` the user stopped (or clo
 
 ## How it works
 
-Standard-library Python 3.9+ (`xr.py`, `xr_templates.py`) plus one script, `ui.js`, that draws the card in both places. The relay listens on `127.0.0.1` only (port 47615, or another if busy) behind a one-time token, and accepts only the card's sandboxed frame or its own window. The card cannot write the clipboard from inside T3's frame, so the relay copies the prompt when the user clicks, and opens grok.com or x.com in their default browser.
+Standard-library Python 3.9+ (`xr.py`, `xr_templates.py`) plus one script, `ui.js`, that draws the card in both places. The relay listens on `127.0.0.1` only (port 47615, or another if busy) behind a one-time token, and accepts the card's sandboxed frame or its own window. When Tailscale is up it also publishes that same port to the tailnet with a foreground `tailscale serve --https=PORT http://127.0.0.1:PORT` child (it never touches the existing 443 mapping) and accepts the public host. On the laptop the relay copies the prompt when the user clicks and opens grok.com or x.com in the default browser; a remote card does both in its own browser.

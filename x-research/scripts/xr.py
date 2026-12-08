@@ -9,8 +9,11 @@ Anywhere else:
 Also:
     xr.py prepare --resume <session> | show <session> | prompts [spec] | templates
 
-This script never contacts X or Grok. It listens on 127.0.0.1 only. At the user's click it
-puts one of its own prompts on the clipboard and opens grok.com or x.com in their browser.
+This script never contacts X or Grok. It listens on 127.0.0.1 only. When Tailscale is up it
+also publishes that port to the tailnet with a foreground `tailscale serve` child, so a phone
+on the same tailnet can open the card. On the laptop a click copies the prompt and opens
+grok.com or x.com; a request from the tailnet copies in that device's browser instead and
+never touches the laptop's clipboard or browser.
 
 Exit codes: 0 replies sent · 1 bad input · 2 sent, but everything skipped ·
 3 stopped or window closed · 4 timed out · 5 could not start.
@@ -48,6 +51,160 @@ TARGETS = {"grok": "https://grok.com/", "x": "https://x.com/i/grok"}
 
 def log(msg):
     print(f"[xr] {msg}", file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------- tailnet
+
+def remote_off():
+    return (os.environ.get("XR_REMOTE") or "").strip().lower() == "off"
+
+
+def tailscale_cli():
+    """The CLI command as a list, or (None, why) when remote access is off or unavailable."""
+    if remote_off():
+        return None, "XR_REMOTE=off"
+    path = os.environ.get("XR_TAILSCALE")
+    if path:
+        if path.lower().endswith(".py"):
+            return [sys.executable, path], None
+        return [path], None
+    found = shutil.which("tailscale")
+    if found:
+        return [found], None
+    for candidate in (r"C:\Program Files\Tailscale\tailscale.exe",
+                      "/Applications/Tailscale.app/Contents/MacOS/Tailscale"):
+        if Path(candidate).exists():
+            return [candidate], None
+    return None, "tailscale CLI not found"
+
+
+def tailnet_name():
+    """(DNS name without its trailing dot, None) or (None, reason). Never raises."""
+    cmd, why = tailscale_cli()
+    if not cmd:
+        return None, why
+    try:
+        proc = subprocess.run(cmd + ["status", "--json"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, f"tailscale status failed ({e})"
+    if proc.returncode != 0:
+        return None, f"tailscale status exited {proc.returncode}"
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except ValueError:
+        return None, "tailscale status did not return JSON"
+    if not isinstance(data, dict) or data.get("BackendState") != "Running":
+        state = data.get("BackendState") if isinstance(data, dict) else None
+        return None, f"tailscale is {state or 'not running'}"
+    self_ = data.get("Self")
+    name = str(self_.get("DNSName") or "").rstrip(".") if isinstance(self_, dict) else ""
+    if not name:
+        return None, "tailscale has no DNS name"
+    if not (data.get("CertDomains") or []):
+        return None, "tailscale has no HTTPS certificate"
+    return name, None
+
+
+def ensure_public(session):
+    """Work out this device's https base for the session's port and remember it."""
+    name, why = tailnet_name()
+    session["public"] = f"https://{name}:{session['port']}" if name else None
+    session["public_note"] = "" if name else why
+    return session["public"]
+
+
+def link_line(session):
+    if session.get("public"):
+        return f"link: {session['public']}/?t={session['token']}"
+    return f"link: none ({session.get('public_note') or 'tailscale not available'})"
+
+
+def served_on(cmd, port):
+    """(known, proxy): what `serve status` says about our https port. known=False if unreadable."""
+    try:
+        proc = subprocess.run(cmd + ["serve", "status", "--json"],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False, None
+    if proc.returncode != 0:
+        return False, None
+    try:
+        config = json.loads(proc.stdout or "{}") or {}
+        # foreground shares (ours are) are listed apart from the --bg ones
+        configs = [config, *(config.get("Foreground") or {}).values()]
+        web = [pair for c in configs for pair in (c.get("Web") or {}).items()]
+    except (ValueError, AttributeError, TypeError):
+        return False, None
+    for key, value in web:
+        if not isinstance(value, dict) or str(key).rsplit(":", 1)[-1] != str(port):
+            continue
+        for handler in (value.get("Handlers") or {}).values():
+            proxy = (handler or {}).get("Proxy") if isinstance(handler, dict) else None
+            if proxy:
+                return True, proxy.rstrip("/")
+        return True, ""  # served, but not as a plain proxy: treat it as someone else's
+    return True, None
+
+
+class Share:
+    """A foreground `tailscale serve` child that publishes our local port to the tailnet."""
+
+    def __init__(self, session):
+        self.session = session
+        self.proc = None
+        self.reason = None
+
+    def target(self):
+        return f"http://127.0.0.1:{self.session['port']}"
+
+    def start(self):
+        public = self.session.get("public")
+        if not public:
+            self.reason = self.session.get("public_note") or "tailscale not available"
+            return None
+        cmd, why = tailscale_cli()
+        if not cmd:
+            self.reason = why
+            return None
+        port = self.session["port"]
+        target = self.target()
+        known, current = served_on(cmd, port)
+        if known and current is not None:
+            if current == target:
+                return public  # left over from a killed run: reuse it
+            self.reason = f"https port {port} is already served to {current or 'something else'}"
+            return None
+        try:
+            self.proc = subprocess.Popen(
+                cmd + ["serve", f"--https={port}", target],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError as e:
+            self.reason = f"could not start tailscale serve ({e})"
+            return None
+        time.sleep(0.6)  # foreground serve should still be running; if not, it failed
+        if self.proc.poll() is not None:
+            code = self.proc.returncode
+            self.proc = None
+            self.reason = f"tailscale serve exited early (code {code})"
+            return None
+        return public
+
+    def stop(self):
+        proc, self.proc = self.proc, None
+        if not proc:
+            return
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------- sessions
@@ -106,24 +263,35 @@ def free_port():
 
 
 def prepare(session):
-    """Give the session a fresh one-time token and a port, and save it."""
+    """Give the session a fresh one-time token and a port, work out its public link, and save it."""
     session.update(token=secrets.token_urlsafe(18), port=free_port(), status="waiting")
+    ensure_public(session)
     save(session)
     return session
 
 
 def stub(session):
     """The few lines an agent passes to html_render; the real card loads from the relay."""
-    url = f"http://127.0.0.1:{session['port']}/ui.js?t={session['token']}"
-    closed = (f"This X relay ({session['id']}) is closed, or you are on a different device "
-              "from the one running the agent.")
+    bases = [f"http://127.0.0.1:{session['port']}"]
+    if session.get("public"):
+        bases.append(session["public"])
+    closed = (f"This X relay ({session['id']}) is closed, or this device is not on the tailnet.")
+    if session.get("public"):
+        closed += f" Try {session['public']}/?t={session['token']}"
+    else:
+        closed += " It only works on the computer running the agent."
     return (
         '<div id="xr-relay" style="font-size:13px;color:var(--muted-foreground)">Opening the X relay...</div>\n'
-        "<script>(function load(n){var s=document.createElement('script');"
-        f"s.src='{url}';"
-        "s.onerror=function(){s.remove();if(n<20)setTimeout(function(){load(n+1)},1000);"
-        f"else document.getElementById('xr-relay').textContent='{closed}'}};"
-        "document.body.appendChild(s)})(0)</script>"
+        "<script>(function(){var b=" + json.dumps(bases) + ",t=" + json.dumps(session["token"])
+        + ",n=0,tm=null,cur=null,e=document.getElementById('xr-relay');"
+        "function next(){if(n>=20){clearTimeout(tm);e.textContent=" + json.dumps(closed) + ";return;}"
+        "var x=document.createElement('script');cur=x;"
+        "x.src=b[n%b.length]+'/ui.js?t='+encodeURIComponent(t);n++;"
+        "x.onload=function(){if(x===cur){cur=null;clearTimeout(tm)}};"
+        "x.onerror=function(){if(x===cur){cur=null;clearTimeout(tm);x.remove();setTimeout(next,1000)}};"
+        "clearTimeout(tm);tm=setTimeout(function(){if(x===cur){cur=null;x.remove();next()}},4000);"
+        "document.body.appendChild(x)}"
+        "next()})()</script>"
     )
 
 
@@ -321,14 +489,20 @@ class Relay(ThreadingHTTPServer):
 
     # -- what the card shows
 
-    def state(self):
+    def state(self, remote=False):
         s = self.session
         checks = [T.check(r, a["text"]) for r, a in zip(s["requests"], s["answers"])]
+        open_ = self.unfinished()
+        rids = [s["requests"][i]["rid"] for i in open_] or [r["rid"] for r in s["requests"]]
         return {
             "id": s["id"], "purpose": s["purpose"], "mode": s["mode"], "target": self.target,
             "saved_to": str(session_path(s["id"])), "status": s["status"],
+            "remote": remote, "targets": dict(TARGETS),
+            "link": f"{s['public']}/?t={s['token']}" if s.get("public") else None,
             "combined_prompt": T.combined_prompt(s["requests"]),
+            "continue_all": T.continue_all_prompt(rids),
             "requests": [{"rid": r["rid"], "label": r["label"], "title": r["title"], "prompt": r["prompt"],
+                          "continue_prompt": r["continue_prompt"], "more_prompt": r["more_prompt"],
                           "answer": a, "check": c}
                          for r, a, c in zip(s["requests"], s["answers"], checks)],
         }
@@ -366,7 +540,7 @@ class Relay(ThreadingHTTPServer):
         save(s)
         return {"added": added, "note": note}
 
-    def copy(self, kind, index, open_grok):
+    def copy(self, kind, index, open_grok, remote=False):
         s = self.session
         if index is not None and not (isinstance(index, int) and 0 <= index < len(s["requests"])):
             raise IndexError("no such request")
@@ -384,6 +558,9 @@ class Relay(ThreadingHTTPServer):
         else:
             raise ValueError("unknown thing to copy")
         s["current"] = index if index is not None else (open_[0] if open_ else 0)
+        if remote:
+            # the phone's browser does the copy; never touch this machine
+            return {"ok": True}
         ok = set_clipboard(text)
         if open_grok and ok:
             open_external(TARGETS[self.target])
@@ -458,10 +635,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def public_netloc(self):
+        public = self.server.session.get("public")
+        return urlparse(public).netloc.lower() if public else None
+
+    def remote_request(self):
+        pub = self.public_netloc()
+        host = (self.headers.get("Host") or "").lower()
+        return bool(self.headers.get("X-Forwarded-For")) or bool(pub and host == pub)
+
     def local(self):
         port = self.server.server_port
-        return (self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
-                and self.headers.get("Origin") in (None, "null", self.server.origin))
+        pub = self.public_netloc()
+        host = (self.headers.get("Host") or "").lower()
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        origins = {None, "null", self.server.origin}
+        if pub:
+            hosts.add(pub)
+            origins.add(f"https://{pub}")
+        return host in hosts and self.headers.get("Origin") in origins
 
     def allowed(self):
         given = self.headers.get("X-XR-Token") or parse_qs(urlparse(self.path).query).get("t", [""])[0]
@@ -483,7 +675,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (HERE / "ui.js").read_text(encoding="utf-8"), "application/javascript")
         if path == "/api/state":
             with srv.lock:
-                return self.reply(200, srv.state())
+                return self.reply(200, srv.state(self.remote_request()))
         if path == "/api/ping":
             return self.reply(200, {"ok": True})
         return self.reply(404, {"error": "not found"})
@@ -493,6 +685,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {"error": "forbidden"})
         path = urlparse(self.path).path
         srv = self.server
+        remote = self.remote_request()
         try:
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_BODY:
@@ -501,6 +694,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("expected an object")
             if path == "/api/bye":
+                if remote:
+                    return self.reply(200, {"ok": True})  # a phone switching apps must not end it
                 srv.closed_at = time.monotonic()
                 return self.reply(200, {"ok": True})
             srv.closed_at = None
@@ -508,7 +703,8 @@ class Handler(BaseHTTPRequestHandler):
                 if srv.done.is_set():
                     return self.reply(409, {"error": "this relay has already finished"})
                 if path == "/api/copy":
-                    return self.reply(200, srv.copy(data.get("kind"), data.get("index"), bool(data.get("open"))))
+                    return self.reply(200, srv.copy(data.get("kind"), data.get("index"),
+                                                    bool(data.get("open")), remote))
                 if path == "/api/paste":
                     result = srv.paste(str(data.get("text", "")), data.get("fallback"))
                 elif path == "/api/set":
@@ -522,7 +718,7 @@ class Handler(BaseHTTPRequestHandler):
                     return srv.finish("sent" if path == "/api/submit" else "cancelled")
                 else:
                     return self.reply(404, {"error": "not found"})
-                return self.reply(200, dict(result, state=srv.state()))
+                return self.reply(200, dict(result, state=srv.state(remote)))
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
             return self.reply(400, {"error": f"bad request: {e}"})
 
@@ -531,6 +727,8 @@ def serve(session, timeout, window=False, no_open=False):
     if "token" not in session:
         log(f"run: xr.py prepare --resume {session['id']}")
         return 5
+    if "public" not in session or remote_off():
+        ensure_public(session)
     try:
         srv = Relay(session, "window" if window else "inline")
     except OSError as e:
@@ -538,32 +736,41 @@ def serve(session, timeout, window=False, no_open=False):
         return 5
     session["status"] = "waiting"
     save(session)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    log(f"session {session['id']} · {len(session['requests'])} request(s) · waiting up to {timeout}s")
-    if window:
-        url = f"{srv.origin}/?t={session['token']}"
-        log(f"wizard: {url}")
-        if not (no_open or os.environ.get("XR_NO_OPEN")) and not open_window(url):
-            log("could not open a window: give the user the wizard link above")
-
-    deadline = time.monotonic() + timeout
-    status = "timeout"
+    share = Share(session)
     try:
-        while time.monotonic() < deadline:
-            if srv.done.wait(0.25):
-                status = session["status"]
-                break
-            closed = srv.closed_at
-            # an inline card unloads whenever the thread scrolls or changes: only a window can "close"
-            if window and closed is not None and time.monotonic() - closed > CLOSE_GRACE:
-                status = "closed"
-                break
-    except KeyboardInterrupt:
-        status = "cancelled"
-    srv.finish(status)
-    time.sleep(0.4)  # let the last response leave before the server stops
-    srv.shutdown()
-    srv.server_close()
+        log(f"session {session['id']} · {len(session['requests'])} request(s) · waiting up to {timeout}s")
+        # answer locally first: sharing can take seconds, and the laptop's card must not give up
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        if session.get("public") and not share.start():
+            session.update(public=None, public_note=share.reason)  # never hand out a dead link
+            save(session)
+        log(link_line(session))
+        if window:
+            url = f"{srv.origin}/?t={session['token']}"
+            log(f"wizard: {url}")
+            if not (no_open or os.environ.get("XR_NO_OPEN")) and not open_window(url):
+                log("could not open a window: give the user the wizard link above")
+
+        deadline = time.monotonic() + timeout
+        status = "timeout"
+        try:
+            while time.monotonic() < deadline:
+                if srv.done.wait(0.25):
+                    status = session["status"]
+                    break
+                closed = srv.closed_at
+                # an inline card unloads whenever the thread scrolls or changes: only a window can "close"
+                if window and closed is not None and time.monotonic() - closed > CLOSE_GRACE:
+                    status = "closed"
+                    break
+        except KeyboardInterrupt:
+            status = "cancelled"
+        srv.finish(status)
+        time.sleep(0.4)  # let the last response leave before the server stops
+        srv.shutdown()
+        srv.server_close()
+    finally:
+        share.stop()
 
     status = session["status"]
     print(render(session))
@@ -627,7 +834,8 @@ def main(argv=None):
             return 0
         if a.cmd == "prepare":
             session = prepare(load(a.resume) if a.resume else new_session(read_spec(a.spec)))
-            print(f"session: {session['id']}\n--- html (pass exactly this to html_render) ---\n{stub(session)}")
+            print(f"session: {session['id']}\n{link_line(session)}"
+                  f"\n--- html (pass exactly this to html_render) ---\n{stub(session)}")
             return 0
         if a.cmd == "serve":
             return serve(load(a.session), a.timeout, window=a.window)
