@@ -72,9 +72,12 @@ def main():
     append(scenario / "stdin.txt", raw + "\n===ATTEMPT===\n")
 
     counter = scenario / "attempts.txt"
-    attempts = int(counter.read_text()) if counter.exists() else 0
-    attempts += 1
-    counter.write_text(str(attempts))
+    try:  # concurrent runs share this file and may see it half-written
+        attempts = int(counter.read_text() or 0) if counter.exists() else 0
+        attempts += 1
+        counter.write_text(str(attempts))
+    except (OSError, ValueError):
+        attempts = 1
 
     mode = os.environ.get("FAKE_AGY_MODE", "success")
     if mode == "aborted_then_quota":
