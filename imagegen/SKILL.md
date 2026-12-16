@@ -1,5 +1,6 @@
 ---
 name: imagegen
+disable-model-invocation: true
 description: Generate or edit images with Antigravity's image generator (Nano Banana), with a free Pollinations fallback when its quota runs out, and a researched image prompting guide. Use when the user wants a picture made or changed (photo, illustration, poster, logo, icon, thumbnail, banner, mockup, infographic) or wants help writing an image prompt. Charts plotted from data and SVG drawn in code belong elsewhere.
 ---
 
