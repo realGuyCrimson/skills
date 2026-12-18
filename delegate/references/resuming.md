@@ -15,12 +15,19 @@ Cost is **not** one of the reasons. Providers discount replayed history heavily 
 
 ## Long-context scores per worker
 
-Raw scores by effort level, from the benchleader.com model pages (fetched 2026-12-05). AA-LCR: documents of 10K-100K tokens. MLCR: long medical records. n/p = not published there. DeepSeek is the 1017 build.
+Raw scores by effort level, from the benchleader.com model pages (gemini fetched 2026-12-05, deepseek 2026-12-18). AA-LCR: documents of 10K-100K tokens. MLCR: long medical records. n/p = not published there. DeepSeek is the 1214 build; its predecessor 1017 scored AA-LCR 82.7% and MLCR 26.7% at max, and AA-LCR has not been run on 1214.
 
 | worker | window | AA-LCR v1.1 | MLCR |
 |---|---|---|---|
 | gemini | 1M | low n/p, medium n/p, high n/p, xhigh n/p | low 22.2%, medium 20.0%, high 27.2%, xhigh 21.1% |
-| deepseek | 1M | low n/p, medium n/p, high n/p, max 82.7% | low n/p, medium n/p, high n/p, max 26.7% |
+| deepseek | 1M | low n/p, medium n/p, high n/p, max n/p | low n/p, medium n/p, high n/p, max 32.2% |
+
+These are short-document tests at 10K-100K tokens. They say little about a worker that has been running for hours, and the 1M windows are capacities nobody has measured recall across. What heavy users of DeepSeek report (details in `delegate models deepseek`, field section):
+- The one degeneration report is from the 1017 build: at about 488K prompt tokens it answered correctly, then wrote a long run of 'stop' phrases and fake harness markup, with the same shape one turn earlier.
+- Artificial Analysis's long-horizon runs of 1214 used up the whole 1M in about 41% of Terminal-Bench-Science attempts because its harness never compacts; DeepSeek's own compacting run scores 46.5% against AA's 30.5%. Long-session benchmark scores therefore overstate how much context a real session needs and understate what compaction recovers.
+- 1214 reads fewer tokens than 1017 for the same job (about 2x fewer in two independent tests), so a worker stays further from the ceiling. The 3.0 against 6.8 minute resume figure above was measured on an earlier build.
+
+Practical reading: a delegate worker is a short run on a small brief, so neither ceiling matters often. If one grows past a few hundred K, restart it with a fresh brief; do not trust it to the window.
 
 ## Caching
 
@@ -28,7 +35,7 @@ Resume cost depends on the provider keeping the replayed history cached. DeepSee
 
 ## When resuming does pay
 
-A fresh worker can read the files a dead worker left, but not why it made them. Resume wins when the dead worker held something the disk does not: a long investigation with hypotheses already ruled out (a fresh worker repeats them), edits half-way through a change whose intent is not obvious from `git diff`, or output that was complete but missing only the report block. It also saves the worker re-orienting in the repository: DeepSeek finished in 3.0 minutes with its history against 6.8 without.
+A fresh worker can read the files a dead worker left, but not why it made them. Resume wins when the dead worker held something the disk does not: a long investigation with hypotheses already ruled out (a fresh worker repeats them), edits half-way through a change whose intent is not obvious from `git diff`, or output that was complete but missing only the report block. It also saves the worker re-orienting in the repository: DeepSeek finished in 3.0 minutes with its history against 6.8 without (earlier build than 1214).
 
 It loses when the worker was off track (the wrong framing stays), when little was done (nothing is stranded), after the brief changed, and after a timeout where the better fix is a narrower brief.
 
@@ -63,5 +70,5 @@ If a CLI never printed an id (a crash before startup), the header says `resumabl
 - Anthropic: engineering/effective-context-engineering-for-ai-agents, engineering/effective-harnesses-for-long-running-agents, research/harness-design-long-running-apps.
 - arXiv 2609.01660 "How Fast Do Agents Rot?"; arXiv 2610.31710 "Compact-Bench"; arXiv 2607.27283 "Benchmarking the Residual" (a position paper arguing that long-horizon failure should be separated from compounding errors before it is blamed on context).
 - cachemeter.dev (a third-party reading of Google's docs, source of the implicit-caching terms).
-- benchleader.com model pages (long-context scores, 2026-12-05).
+- benchleader.com model pages (long-context scores: gemini 2026-12-05, deepseek 2026-12-18).
 - Artificial Analysis AA-LCR and MLCR, as carried by those pages.

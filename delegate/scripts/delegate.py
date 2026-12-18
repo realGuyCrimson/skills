@@ -1195,6 +1195,8 @@ def cmd_models(args):
         print("scores: " + m["brief"])
         print("steer: " + steer_summary(m))
         print("notes:\n" + "\n".join(f"  - {n}" for n in m["notes"]))
+        if m.get("field"):
+            print("in use (reviews and heavy users; weigh above bench):\n" + "\n".join(f"  - {n}" for n in m["field"]))
         print("bench:\n" + "\n".join(f"  - {b}" for b in m["bench"]))
         return
     ok = {k: m for k, m in reg.items() if available(m)}

@@ -62,6 +62,7 @@ Note: User recommends `high` setting for everything in general.
 ## Browser
 `-r browse` tells the worker to use the `browser-use` skill (`browser-harness`) that OpenCode has installed. It needs the Chrome the harness is configured for: here `BU_CDP_URL` points at port 9333. Check with `browser-harness --doctor`; if no browser answers, say so to the user.
 - One browser worker at a time: they share one browser connection and its current tab.
+- DeepSeek 1214 completes browser and computer-use tasks but slowly (one detailed review saw 29-30 minute runs, about half of it thinking). Give `-r browse` a larger `-T` than the 1500 s default, for example `-T 2700`, and a narrow goal.
 - The browser may be signed in as the user. The brief states the exact actions allowed; purchases, messages, posts, deletions and submissions only when the user asked for them.
 
 ## Media
@@ -70,7 +71,7 @@ Name the files in the brief by path (`-r media`), with the questions to answer. 
 ## Resume
 
 A fresh worker is the default; resuming is the exception you must be able to justify. What the evidence supports (numbers and sources: `~/.claude/skills/delegate/references/resuming.md`):
-- History is mostly dead weight when the task can be re-briefed from disk. In the one direct test (DeepSeek Flash and a model that is not a worker here; 300-440K-token histories) delivery was 3/3 either way for both; that other model was much faster fresh (2.7 minutes against 14), DeepSeek faster resumed (3.0 against 6.8).
+- History is mostly dead weight when the task can be re-briefed from disk. In the one direct test (DeepSeek Flash and a model that is not a worker here; 300-440K-token histories) delivery was 3/3 either way for both; that other model was much faster fresh (2.7 minutes against 14), DeepSeek faster resumed (3.0 against 6.8; measured on an earlier build than 1214).
 - A worker that went wrong keeps its wrong framing, and a picture of files that may have changed since.
 - Very long contexts degrade retrieval and reasoning, and long trajectories compound errors. Long-document scores per worker are in `references/resuming.md`.
 - Cost is not a reason: providers discount replayed history heavily while their cache is warm (it can expire within minutes).

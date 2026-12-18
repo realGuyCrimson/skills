@@ -1,5 +1,5 @@
 {
-  "_readme": "Registry for the delegate skill. Edit here when a new model version ships (change 'id', and 'match' for agy). 'efforts' are the NATIVE effort names each CLI accepts. 'brief' and 'bench' hold raw scores only, with the same benchmarks from the same sources for every model (benchleader.com model pages and swe-marathon.org, fetched 2026-12-05); keep it that way: no rankings, comparisons or judgements. n/p = not published there. Effort levels, harnesses and dates of runs differ between benchmarks.",
+  "_readme": "Registry for the delegate skill. Edit here when a new model version ships (change 'id', and 'match' for agy). 'efforts' are the NATIVE effort names each CLI accepts. 'brief' and 'bench' hold raw scores only, with the same benchmarks from the same sources for every model (benchleader.com model pages and swe-marathon.org; gemini fetched 2026-12-05, deepseek refreshed 2026-12-18); keep it that way: no rankings, comparisons or judgements. n/p = not published there. Effort levels, harnesses and dates of runs differ between benchmarks. 'field' (optional, printed by `models ALIAS`) holds what reviewers and heavy users report, each item naming its build, source and weight; it is where judgements belong, and it outranks 'bench' when the two disagree. Do not put a number in 'field' that no source measured.",
   "models": {
     "gemini": {
       "aliases": ["gemini-hydrogen", "gemini-4-hydrogen", "hydrogen", "gemini-latest"],
@@ -35,38 +35,52 @@
       "sources": ["benchleader.com/models/gemini-4-hydrogen", "swe-marathon.org"]
     },
     "deepseek": {
-      "aliases": ["deepseek", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "ds"],
+      "aliases": ["deepseek", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1214", "ds"],
       "cli": "opencode",
       "id": "opencode-go/deepseek-v4.1-flash",
       "variant_map": {},
       "efforts": ["low", "medium", "high", "max"],
       "default_effort": "high",
       "ctx": "1M",
-      "brief": "at max: AA Index 32.4, TB4.1 32.3%, SWE-Marathon 29.2%, AA-LCR 82.7%, MLCR 26.7%",
+      "brief": "at max: AA Index 40.6, TB4.1 53.0%, SWE-Marathon n/p, AA-LCR n/p, MLCR 32.2%",
       "notes": [
         "Native effort is a continuous 1-100 dial; OpenCode variant names for it are provider-specific.",
-        "The 1017 build supersedes the original V4.1 Flash. Scores here are the 1017 build's, except SWE-Marathon, which lists 'DeepSeek V4.1 Flash' without a build.",
-        "OpenCode has no separate id for the 1017 build: it lists opencode-go/deepseek-v4.1-flash (release date 2026-09-10 in its model list), so which build is served is not confirmed. The effect of the effort variants is not verified.",
+        "The 1214 build (released 2026-12-14, same endpoint name and price) supersedes 1017, which superseded the original V4.1 Flash. Scores in 'bench' are the 1214 build's, at max effort only (no other effort level has published scores yet). SWE-Marathon lists 'DeepSeek V4.1 Flash [max]' at 29.2% without a build, so it is not carried over here.",
+        "OpenCode keeps the id opencode-go/deepseek-v4.1-flash. Its Go catalog (opencode.ai/zen/go/v1/models) and models.dev (PR 16469, merged 2026-12-14) name it 'DeepSeek V4.1 Flash 1214'; the plain Zen catalog served a mix of 1017 and 1214 on release day. A worker cannot confirm its own build. The effect of the effort variants is not verified.",
         "Resume: sessionID comes from the first JSON event (sessions are created archived).",
         "Steer: live, through opencode's service API (delivery steer): the worker takes it at its next step. The agent loop lives in the service and survives the death of `opencode run`, so the wrapper stops a killed worker with session.interrupt; without `opencode api` a timed-out worker may keep running."
       ],
+      "field": [
+        "FIELD EVIDENCE, checked 2026-12-18 and weighted above 'bench': 'bench' comes from harnesses that are not ours, and several of them push contexts that real sessions never reach. Items are 1214 unless marked 1017.",
+        "Context in practice: no recall or degradation curve is published for 1214 (AA-LCR n/p; MLCR 32.2% on long medical records). 1M is a capacity figure, not a tested working range. AA's long scores include context overflow: its Terminal-Bench-Science run (mini-swe-agent, no compaction) used up the full 1M in about 41% of attempts and averaged ~650K output tokens per task (1017: ~326K). The same benchmark scores 30.5% at AA and 46.5% for DeepSeek with Claude Code's compaction. Expect real sessions that compact early to score nearer the second figure.",
+        "The one heavy-user degeneration report is the 1017 build, not 1214: a long DSH 0.2.2-rc.5 session on 2026-12-08 answered correctly at ~488K prompt tokens, then wrote ~1,470 lines of 'stop' phrases and fake harness markup; the same shape appeared one turn earlier, so onset was gradual. Treat anything past a few hundred K as untested and restart or hand off well before it.",
+        "Harness caveat, one report: a DSH 0.3.0-rc.2 user (OpenRouter, max effort, maxTokens 943,718 on a 1M window) logged 243 compactions in a 143-minute task, 27% of them failing with 'summary is not smaller', summaries growing from 5K to 26K characters, and instruction drift. The config reserved nearly the whole window for output, so this may be a harness setting, not the model. Not a measurement of 1214 in OpenCode.",
+        "Efficiency vs 1017 on the same harness (independent): Zenn 37-item test, 1.21M vs 3.81M tokens per request, 10.0 vs 17.0 min, 19.6 vs 49.0 model calls; Bito long coding sessions on production code, 4.3M vs 9.9M tokens read from context, 8.9 vs 18.9 min. It thinks longer per step: Zenn's logs put 1214 at about 1,520 reasoning tokens per response against 1017's 870. It tries fewer things, so context fills more slowly for the same job. Not universal: one HN-posted benchmark had 1214 at 43m16s and 312 tool calls against 1017's 18m42s and 220, and AA measured 208K output tokens per task (median 80K) with cost per task up 43% to $0.86.",
+        "Quality vs 1017 (independent, real code): Bito overall 76.5% vs 73.2%, long sessions 68.0% vs 64.9%; Requesty 113 of 129 Go backend tasks (87.6%) vs 72.9%, hardest subset 83.3% vs 46.7%; Zenn first pass 32.2 of 37 vs 28.7 (ranges overlap; after one review round both pass everything in 6 of 9 runs). Weak spots: Bito's judge saw it plan the fix (67.0% vs 70.2%) and audit its own work (52.5% vs 57.2%) slightly worse than 1017, and it still made 1.20 misleading claims per answer against 0.33 for Opus 5.5. Have a reviewer check its reports, as the Loop already does.",
+        "Effort: AA lists high as 1214's default effort. Zenn, three runs each, first-pass tests of 37: low 32/32/30, high 32/32/37, max 32/30/33 (low also reached 37/36/35 after review). PawelHuryn's 105-bug test: max 49 at $3.25, high 47.3 at $2.44. So high costs little against max, and low is workable for mechanical edits. Keep high as the default; spend max only on a task that failed at high. ToolAI reports the chat template mapping low/high/max to 50/75/100 (not checked against the template).",
+        "Tool calls: parallel calls are on and cannot be switched off (AIHubMix still got four calls with parallel_tool_calls false). Heavy users report fewer tool-call errors and better long-running behaviour than 1017 (HN threads; one OpenCode Go user kept a 3-week session going through the switch). An isolated A/B on a local quant (ComputingForGeeks) found 1017 also fired parallel reads, so the gain is not shown in isolation. Seen failing: HTTP 400 when a client returns only the first parallel result (third-party providers); project-maya issue 1777 reports identical tool-call loops in a local Maya-XS GGUF at 256K (community quant, low weight); commands that depend on each other can collide when fired together.",
+        "Browser and computer use: it completes, slowly. The sspai nine-task review had 29-30 minute runs of 177-269 actions with nearly half spent waiting on thinking, and said the slow thinking was not much improved. For `-r browse` pass a larger -T than the 1500 s default. DeepSeek's own OSWorld 83.3 is vendor-reported.",
+        "Refusals: Heabsy measured stock 1214 (reasoning off) declining about 50% of 263 held-out harmless-but-risky-sounding requests. A security-flavoured test brief may be refused; reword it as defensive work or move it to gemini.",
+        "Harness changes scores by more than the version does: Terminal-Bench 4.1 reads 61.1% (DeepSeek, Claude Code), 53.0% (AA, mini-swe-agent), 45.0% (Vals). AA's own DeepSeek Harness Coding Agent Index, which compacts, puts 1214 at 49 (1017: 37) for $0.43 a task with 97% of input served from cache."
+      ],
       "bench": [
-        "AA Intelligence Index v5.0.1: low n/p | medium n/p | high 28.7 | max 32.4",
-        "Terminal-Bench 4.1 (AA): low n/p | medium n/p | high 29.8% | max 32.3%",
-        "Terminal-Bench-Science 0.1 (AA): low n/p | medium n/p | high 10.5% | max 12.9%",
-        "FrontierCode 2.0 (AA): low n/p | medium n/p | high 16.8% | max 28.2%",
-        "AutomationBench: low n/p | medium n/p | high 68.5% | max 66.6%",
-        "AA-Briefcase v1.1: low n/p | medium n/p | high 1412 | max 1570",
-        "AA-Omniscience v1.1: accuracy: low n/p | medium n/p | high 38.9% | max 39.6%",
-        "AA-Omniscience v1.1: non-hallucination: low n/p | medium n/p | high 38.8% | max 35.9%",
-        "AA-LCR v1.1: low n/p | medium n/p | high n/p | max 82.7%",
-        "MLCR: low n/p | medium n/p | high n/p | max 26.7%",
-        "LiveBench Long Agentic: low n/p | medium n/p | high n/p | max 38.8%",
+        "AA Intelligence Index v5.0.1: low n/p | medium n/p | high n/p | max 40.6 (AA's own page now shows 41 on v5.0.2)",
+        "Terminal-Bench 4.1 (AA): low n/p | medium n/p | high n/p | max 53.0%",
+        "Terminal-Bench-Science 0.1 (AA): low n/p | medium n/p | high n/p | max 30.5%",
+        "FrontierCode 2.0 (AA): low n/p | medium n/p | high n/p | max 28.4%",
+        "AutomationBench: low n/p | medium n/p | high n/p | max 73.4%",
+        "AA-Briefcase v1.1: low n/p | medium n/p | high n/p | max 1635",
+        "AA-Omniscience v1.1: accuracy: low n/p | medium n/p | high n/p | max 38.8%",
+        "AA-Omniscience v1.1: non-hallucination: low n/p | medium n/p | high n/p | max 35.8%",
+        "AA-LCR v1.1: low n/p | medium n/p | high n/p | max n/p",
+        "MLCR: low n/p | medium n/p | high n/p | max 32.2%",
+        "LiveBench Long Agentic: low n/p | medium n/p | high n/p | max 45.8%",
         "FrontierSWE: low n/p | medium n/p | high n/p | max n/p",
         "Vending-Bench 2: low n/p | medium n/p | high n/p | max n/p",
-        "SWE-Marathon 1.2: low n/p | medium n/p | high n/p | max 29.2%"
+        "SWE-Marathon 1.2: low n/p | medium n/p | high n/p | max n/p"
       ],
-      "sources": ["benchleader.com/models/deepseek-v4-1-flash-1017", "swe-marathon.org"]
+      "sources": ["benchleader.com/models/deepseek-v4-1-flash-1214 (data as of 2026-12-17)", "swe-marathon.org"],
+      "field_sources": ["api-docs.deepseek.com/news/news261214", "artificialanalysis.ai/models/deepseek-v4-1-flash", "alphasignal.ai (AA Coding Agent Index and context-exhaustion write-ups)", "bito.ai/blog/deepseek-v4-1-flash-1214-vs-1017", "zenn.dev/petittomato/articles/ai-model-cost-performance-8", "modelbrief.app/deepseek-v4-1-flash-1214 (Requesty, ComputingForGeeks, Heabsy summaries)", "project-maya issue 1777", "news.ycombinator.com/item?id=50890044", "github.com/deepseek-ai/deepseek-harness discussions 15193 and 15962", "antheia.win sspai nine-task summary", "aihubmix.com 1214 migration note", "moot.fyi PawelHuryn 105-bug test", "opencode.ai/zen/go/v1/models; github.com/anomalyco/models.dev PR 16469 and 16500"]
     }
   }
 }
