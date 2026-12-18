@@ -122,10 +122,42 @@ def test_people_enrich_clues_are_scalar_per_call(fake_http, monkeypatch):
         seen.append((a.action, a.linkedin_url, a.email, a.name, a.company))
         return {"records": [{"name": a.name or "x", "linkedin": a.linkedin_url}], "mode": "t"}
 
-    monkeypatch.setitem(OPS, "people", {"exa": stub})
+    monkeypatch.setitem(OPS, "people_enrich", {"exa": stub})
     commands.main(["people", "enrich", "--linkedin", "https://linkedin.com/in/ada", "--email", "ada@x.test",
                    "--name", "Ada", "--company", "Acme", "-p", "exa", "--only"])
     assert seen == [("enrich", "https://linkedin.com/in/ada", "ada@x.test", "Ada", "Acme")]
+
+
+def test_people_enrich_uses_people_enrich_chain_monid_first(fake_http, monkeypatch):
+    seen = []
+
+    def monid_stub(a):
+        seen.append(("monid", a.action, a.linkedin_url))
+        return {"records": [{"name": "Ada"}], "mode": "t"}
+
+    def exa_stub(a):
+        seen.append(("exa", a.action))
+        return {"records": [{"name": "Ada"}], "mode": "t"}
+
+    monkeypatch.setitem(OPS, "people_enrich", {"monid": monid_stub, "exa": exa_stub})
+    commands.main(["people", "enrich", "--linkedin", "https://linkedin.com/in/ada"])
+    assert seen == [("monid", "enrich", "https://linkedin.com/in/ada")]
+
+
+def test_people_search_keeps_monid_last(fake_http, monkeypatch):
+    seen = []
+
+    def monid_stub(a):
+        seen.append("monid")
+        raise ProviderError("empty", "no results")
+
+    def context_stub(a):
+        seen.append("context")
+        return {"records": [{"name": "Ada"}], "mode": "t"}
+
+    monkeypatch.setitem(OPS, "people", {"monid": monid_stub, "context": context_stub})
+    commands.main(["people", "search", "payments"])
+    assert seen == ["context"]
 
 
 def test_people_enrich_needs_a_clue(fake_http):

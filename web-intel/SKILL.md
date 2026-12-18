@@ -1,6 +1,6 @@
 ---
 name: web-intel
-description: Professional web data toolkit built on Exa, Parallel, Firecrawl, context.dev, TinyFish and Keenable. Use for strategic or bulk work - structured JSON extraction from many pages, parsing local PDF/DOCX/XLSX files, brand identity, company and people lookup and enrichment, enriching every row of a CSV/JSONL table with researched columns, lead lists from an ideal-customer description, change monitors on pages or searches, provider datasets, scholarly paper search, typed decisions with probabilities, free data connectors (PubMed, ClinicalTrials, ChEMBL, bioRxiv, NPI, CMS), and past versions of a page. Estimates cost first and asks for --yes above $0.50.
+description: Professional web data toolkit built on Exa, Parallel, Firecrawl, context.dev, TinyFish, Keenable and Monid's free tier. Use for strategic or bulk work - structured JSON extraction from many pages, parsing local PDF/DOCX/XLSX files, brand identity, company and people lookup and enrichment, enriching every row of a CSV/JSONL table with researched columns, lead lists from an ideal-customer description, change monitors on pages or searches, provider datasets, scholarly paper search, typed decisions with probabilities, free data connectors (PubMed, ClinicalTrials, ChEMBL, bioRxiv, NPI, CMS), and past versions of a page. Estimates cost first and asks for --yes above $0.50.
 ---
 
 # Web intel (professional)
@@ -21,7 +21,7 @@ python "C:/Users/evolv/.claude/skills/web-intel/scripts/wi.py" <command> [option
 | Text or JSON from local PDF/DOCX/XLSX/HTML files | `wi parse FILE...` | firecrawl |
 | A company's logo, colors, fonts, socials, firmographics | `wi brand DOMAIN` (`--by name\|email\|ticker`) | context > firecrawl |
 | Find companies from a description, or fill a company record | `wi company search\|enrich` | context > exa > parallel > firecrawl |
-| Find people from a description, or fill a person record | `wi people search\|enrich` | context > exa > firecrawl > parallel |
+| Find people from a description, or fill a person record | `wi people search\|enrich` | search: context > exa > firecrawl > parallel > monid; enrich: monid > context > exa > firecrawl > parallel |
 | Add researched columns to every row of a table | `wi enrich table.csv --columns "name:description:type,..."` | parallel > exa > context > tinyfish (batch: parallel > exa) |
 | A lead list from an ideal-customer description | `wi leads "<ICP>" --columns ... -n 50` | parallel > exa > tinyfish > firecrawl |
 | Be told when a page or a search result set changes | `wi monitor create\|list\|get\|events\|run\|delete` | firecrawl > exa > tinyfish > context > keenable |
@@ -31,6 +31,7 @@ python "C:/Users/evolv/.claude/skills/web-intel/scripts/wi.py" <command> [option
 | A typed decision with probabilities | `wi decide "<question>" --options a,b` | exa > parallel |
 | Free structured data: PubMed, ClinicalTrials, ChEMBL, bioRxiv, NPI, CMS | `wi connector <source> "<query>"` (`--list`) | parallel > firecrawl (Alexandria) > exa |
 | A job that outlived `--max-wait` | `wi job <provider>:<id>` | |
+| Free social data (YouTube, Reddit, TikTok, X, Instagram) | `wi social PLATFORM ACTION [TARGET] [-n N] [--param k=v]`, `wi social --list` | monid (free `sft` tier, small daily caps) |
 | Keys, pauses, orders / balances | `wi status` / `wi usage` / `wi reset [provider]` | |
 
 Not covered: plain search, reading one URL, quick answers, deep research, browser agents, images, places, flights.
@@ -64,6 +65,7 @@ Every command takes `-p/--provider a,b` (put these first), `--only` (no fallback
 | `versions URL` | `--as-of DATE`, `--max-chars`, `--from`, `--to`, `--collapse day\|week\|month\|year`, `--limit` |
 | `scholar search\|read` | search: `--since`, `--until`, `--authors`, `--categories`, `--sort`, `-n`; read: DOI, arXiv id, PMID or URL, `--query`, `--mode similar\|citers\|references`, `-n` |
 | `decide "<q>"` | `--options a,b,c`, `--schema`, `--prompt`, `-n` |
+| `social PLATFORM ACTION [TARGET]` | `-n N`, `--param k=v` (repeatable), `--list`; free, caps: 300/day total, 50/hour shared |
 | `connector <source> "<q>"` | `--list`, `--param k=v`, `--alexandria`, `--paid`, `-n` |
 
 Run `wi <command> -h` for every flag. Examples:

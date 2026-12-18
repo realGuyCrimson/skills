@@ -17,10 +17,12 @@ import time
 from wscore.core import (DEFAULT_CHAINS, JobPending, KEY_VARS, ProviderError, DryRun, _load_state, cfg, chain_for,
                          clear_exhausted, die, has_key, paused)
 
+from wscore.registry import USAGE as CORE_USAGE
+
 from .output import info
 from .registry import JOBS, PRO_CHAINS, PRO_PROVIDERS, USAGE
 
-CMD_MODULES = ["cmd_extract", "cmd_entities", "cmd_watch", "cmd_data"]
+CMD_MODULES = ["cmd_extract", "cmd_entities", "cmd_watch", "cmd_data", "cmd_social"]
 
 _JOB_ID_RE = re.compile(r"[A-Za-z0-9_.:-]+")  # the id part of a job handle goes into a URL path
 
@@ -56,9 +58,9 @@ def cmd_job(a):
 
 
 def cmd_usage(a):
-    names = a.providers or list(USAGE)
+    names = a.providers or (list(USAGE) + [p for p in CORE_USAGE if p not in USAGE])
     for p in names:
-        fn = USAGE.get(p)
+        fn = USAGE.get(p) or CORE_USAGE.get(p)
         if not fn:
             print(f"{p:<10} no usage endpoint")
             continue

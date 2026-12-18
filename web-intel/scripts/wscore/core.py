@@ -53,13 +53,15 @@ TF_FETCH = "https://api.fetch.tinyfish.ai"
 
 KEEN = "https://api.keenable.ai/v1"
 
+MONID = "https://api.monid.ai/v1"
+
 PAR = "https://api.parallel.ai/v1"
 
 BRV = "https://api.search.brave.com/res/v1"
 
 TAV = "https://api.tavily.com"
 
-PROVIDERS = ("exa", "parallel", "firecrawl", "context", "tinyfish", "brave", "tavily", "keenable")
+PROVIDERS = ("exa", "parallel", "firecrawl", "context", "tinyfish", "brave", "tavily", "keenable", "monid")
 
 KEY_VARS = {
     "exa": "EXA_API_KEY",
@@ -70,6 +72,7 @@ KEY_VARS = {
     "brave": "BRAVE_SEARCH_API_KEY",
     "tavily": "TAVILY_API_KEY",
     "keenable": "KEENABLE_API_KEY",
+    "monid": "MONID_API_KEY",
 }
 
 DEFAULT_CHAINS = {
@@ -184,6 +187,11 @@ def pause_scope(p: str, op: str) -> str:
             return "tinyfish:agent"  # wallet-billed professional ops
     if p == "brave" and op in ("answer", "research"):
         return "brave:answers"  # Brave sells Answers as its own plan, with its own monthly credit
+    if p == "monid":
+        if op in ("people", "people_enrich"):
+            return "monid:people"
+        if op == "social":
+            return "monid:social"
     return p
 
 
@@ -257,6 +265,8 @@ CREDIT_RE = re.compile(
 
 CREDIT_429_RE = re.compile(r"credit|insufficient|monthly|allowance|quota[_ ]limited", re.I)
 
+DAILY_LIMIT_RE = re.compile(r"daily|per[_ -]?day|\ba\s+day\b|/\s*day\b|free[_ -]?lookups?", re.I)
+
 def _err_text(raw: str) -> str:
     try:
         j = json.loads(raw)
@@ -268,7 +278,7 @@ def _err_text(raw: str) -> str:
         if depth > 3:
             return
         if isinstance(o, dict):
-            for k in ("code", "error_code", "tag", "error", "message", "detail", "reason"):
+            for k in ("code", "error_code", "errorCode", "tag", "error", "message", "detail", "reason"):
                 v = o.get(k)
                 if isinstance(v, str) and v and v not in parts:
                     parts.append(v)
@@ -354,8 +364,12 @@ def http_json(method: str, url: str, *, headers=None, body=None, params=None, ti
                 return {"_text": text}
 
         msg = _err_text(text) or f"HTTP {status}"
+        if status == 429:
+            retry_after = resp_headers.get("Retry-After")
+            if retry_after and "retry-after" not in msg.lower():
+                msg = f"{msg} (Retry-After: {retry_after})"
         err = _status_error(status, msg)
-        if err.kind == "rate" and not retried:
+        if err.kind == "rate" and not retried and not (status == 429 and DAILY_LIMIT_RE.search(text)):
             retried = True
             try:
                 wait = float(resp_headers.get("Retry-After", "2"))
@@ -421,7 +435,7 @@ def api(p: str, method: str, url: str, **kw):
     elif p == "parallel":
         # Every Parallel endpoint takes x-api-key except Responses (OpenAI-compatible: Bearer token).
         auth = {"Authorization": f"Bearer {key}"} if bearer else {"x-api-key": key}
-    elif p in ("firecrawl", "context", "tavily"):
+    elif p in ("firecrawl", "context", "tavily", "monid"):
         auth = {"Authorization": f"Bearer {key}"}
     elif p == "brave":
         auth = {"X-Subscription-Token": key}

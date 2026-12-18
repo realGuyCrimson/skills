@@ -212,8 +212,10 @@ def cmd_people_enrich(a):
             setattr(args, key, val)
 
     targets = _person_targets(a)
-    confirm_cost(len(targets) * DEFAULT_ROW_PRICE, a, f"people enrich of {len(targets)} target(s)")
-    recs, provider, attempts, secs, failures = _run_targets("people", a, targets, fill)
+    pref = [p.strip().lower() for p in str(getattr(a, "provider", None) or "").split(",") if p.strip()]
+    price = 0.0 if getattr(a, "only", False) and pref and set(pref) == {"monid"} else DEFAULT_ROW_PRICE
+    confirm_cost(len(targets) * price, a, f"people enrich of {len(targets)} target(s)")
+    recs, provider, attempts, secs, failures = _run_targets("people_enrich", a, targets, fill)
     _report_targets("people", a, recs, provider, attempts, secs, failures, PERSON_KEYS)
 
 

@@ -8,16 +8,19 @@ from __future__ import annotations
 from wscore.core import DEFAULT_CHAINS
 from wscore.registry import load_modules
 
-PRO_PROVIDERS = ("exa", "parallel", "firecrawl", "context", "tinyfish", "keenable")
+PRO_PROVIDERS = ("exa", "parallel", "firecrawl", "context", "tinyfish", "keenable", "monid")
 MODULES = load_modules(__package__, "i", PRO_PROVIDERS)
 
 # Default provider order per professional op (override in .env with WS_CHAIN_<OP>, e.g. WS_CHAIN_COMPANY=context,exa).
+# monid is the free sft tier only (never the paid Monid providers).
 PRO_CHAINS = {
     "extract":      ["firecrawl", "context", "tinyfish", "exa"],
     "parse":        ["firecrawl"],
     "brand":        ["context", "firecrawl"],
     "company":      ["context", "exa", "parallel", "firecrawl"],     # firecrawl = Alexandria, opt-in
-    "people":       ["context", "exa", "firecrawl", "parallel"],     # firecrawl = Alexandria, opt-in
+    "people":        ["context", "exa", "firecrawl", "parallel", "monid"],  # search; firecrawl = Alexandria, opt-in
+    "people_enrich": ["monid", "context", "exa", "firecrawl", "parallel"],  # enrich; firecrawl = Alexandria, opt-in
+    "social":        ["monid"],
     "leads":        ["parallel", "exa", "tinyfish", "firecrawl"],
     "enrich":       ["parallel", "exa", "context", "tinyfish"],
     "enrich_batch": ["parallel", "exa"],
@@ -38,6 +41,8 @@ OPS: dict = collections.defaultdict(dict)  # a missing op is an empty table, so 
 for _p, _m in MODULES.items():
     for _op, _fn in getattr(_m, "CAPS", {}).items():
         OPS.setdefault(_op, {})[_p] = _fn
+# people search and enrich share the adapters but not the chain order.
+OPS.setdefault("people_enrich", {}).update(OPS.get("people", {}))
 
 USAGE = {p: m.usage for p, m in MODULES.items() if callable(getattr(m, "usage", None))}  # usage() -> list[str]
 
