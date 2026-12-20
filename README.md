@@ -37,4 +37,4 @@ Update later: `npx skills update -g`.
 
 `web-research` and `web-intel` read keys from environment variables or from a `.env` file in the skill's folder. Keys are never in this repo. The names are in each skill's `.env.example`.
 
-Set them as environment variables: an update reinstalls the skill folder, which can remove a `.env` you put there.
+Set them as environment variables: an update or reinstall replaces the skill folder and deletes a `.env` you put there.
