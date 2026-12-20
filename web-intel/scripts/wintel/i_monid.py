@@ -4,9 +4,11 @@ CAPS maps a pro op name to its adapter; wintel/registry.py builds the tables. Se
 
 Two ops, both free (no credits, daily caps per workspace):
   people  action "search": /free/linkedin/search mapped from query/filters (title, company, location), max 10.
+          When that finds nothing and the request is free text (no title/company/location filters), falls back to
+          /free/people/search-by-description (plain-language search, up to 10 people, about a minute, no emails).
           action "enrich": /free/linkedin/enrich + /free/people/enrich (work email) by LinkedIn URL, or by a
           confident LinkedIn search hit for --name + --company. Monid has no reverse-email lookup.
-  social  platform + action mapped through SOCIAL_MAP to one of the 20 free social endpoints; a.target goes in
+  social  platform + action mapped through SOCIAL_MAP to one of the 25 free social endpoints; a.target goes in
           the endpoint's primary field, --param k=v fills extra schema fields (coerced per the endpoint schema),
           and a.num sets the limit field and caps the returned list.
 
@@ -20,12 +22,20 @@ from wscore.core import *  # noqa: F401,F403
 
 
 SOCIAL_MODE_LIMIT_NOTE = "monid sft social tools share a free limit of 50/hour and 200/day"
+# search-by-description takes about a minute (inspect p50 64s, p95 70s); allow well beyond run_sft's 90s default.
+DESCRIPTION_TIMEOUT = 180
+DESCRIPTION_FALLBACK_NOTE = (
+    "monid sft linkedin search found nothing; fell back to /free/people/search-by-description "
+    "(plain-language search, up to 10 people, about a minute, no emails; 3/min and 30/day)"
+)
 
 
-def _sft(endpoint: str, body: dict):
+def _sft(endpoint: str, body: dict, *, timeout: float | None = None):
     """Call p_monid.run_sft through the module so tests can monkeypatch `p_monid.run_sft`."""
     from wscore import p_monid
-    return p_monid.run_sft(endpoint, body)
+    if timeout is None:
+        return p_monid.run_sft(endpoint, body)
+    return p_monid.run_sft(endpoint, body, timeout=timeout)
 
 
 def _dict_arg(v, name="filters"):
@@ -124,12 +134,35 @@ def _people_search(a):
     if _present(location):
         body["location"] = str(location)
     body["limit"] = limit
-    r = _sft("/free/linkedin/search", body)
-    items = _people_items(r)
-    if not items:
-        raise ProviderError("empty", "no people matched")
-    records = [_person_record(p) for p in items[:limit]]
-    return {"records": records, "mode": "monid sft linkedin search (free)"}
+    try:
+        items = _people_items(_sft("/free/linkedin/search", body))
+    except ProviderError as e:
+        if e.kind != "empty":
+            raise
+        items = []
+    if items:
+        records = [_person_record(p) for p in items[:limit]]
+        return {"records": records, "mode": "monid sft linkedin search (free)"}
+    if _present(query) and not any(_present(v) for v in (title, company, location)):
+        desc = str(query).strip()
+        if len(desc) >= 3 and len(desc.split()) >= 3:
+            NOTES.append(DESCRIPTION_FALLBACK_NOTE)
+            if len(desc) > 500:
+                desc = desc[:500]
+                NOTES.append("monid sft search-by-description: description truncated to 500 characters")
+            try:
+                r = _sft("/free/people/search-by-description",
+                         {"description": desc, "limit": limit}, timeout=DESCRIPTION_TIMEOUT)
+            except ProviderError as e:
+                if e.kind == "empty":
+                    raise ProviderError("empty", "no people matched") from None
+                raise
+            desc_items = _people_items(r)
+            if not desc_items:
+                raise ProviderError("empty", "no people matched")
+            records = [_person_record(p) for p in desc_items[:limit]]
+            return {"records": records, "mode": "monid sft people search-by-description (free)"}
+    raise ProviderError("empty", "no people matched")
 
 
 def _fold_name(value) -> str:
@@ -279,8 +312,10 @@ SOCIAL_MAP = {
     ("youtube", "search"): ("/free/youtube/search", "query", "limit"),
     ("youtube", "video"): ("/free/youtube/video", "video", None),
     ("youtube", "channel"): ("/free/youtube/channel-videos", "channel", "limit"),
+    ("youtube", "profile"): ("/free/youtube/channel", "channel", None),
     ("youtube", "comments"): ("/free/youtube/comments", "video", "limit"),
     ("youtube", "transcript"): ("/free/youtube/transcript", "video", None),
+    ("reddit", "search"): ("/free/reddit/search", "query", "limit"),
     ("reddit", "subreddit"): ("/free/reddit/subreddit-posts", "subreddit", "limit"),
     ("reddit", "post"): ("/free/reddit/post", "post", None),
     ("reddit", "comments"): ("/free/reddit/comments", "post", "limit"),
@@ -289,13 +324,16 @@ SOCIAL_MAP = {
     ("tiktok", "profile"): ("/free/tiktok/profile", "handle", None),
     ("tiktok", "video"): ("/free/tiktok/video", "video", None),
     ("tiktok", "videos"): ("/free/tiktok/videos", "handle", "limit"),
+    ("tiktok", "comments"): ("/free/tiktok/comments", "video", "limit"),
     ("tiktok", "transcript"): ("/free/tiktok/transcript", "video", None),
     ("x", "search"): ("/free/x/search", "query", "limit"),
     ("x", "profile"): ("/free/x/profile", "handle", None),
     ("x", "replies"): ("/free/x/replies", "post", "limit"),
     ("x", "followers"): ("/free/x/followers", "handle", "limit"),
+    ("instagram", "profile"): ("/free/instagram/profile", "handle", None),
     ("instagram", "posts"): ("/free/instagram/posts", "handle", "limit"),
     ("instagram", "reels"): ("/free/instagram/reels", "handle", "limit"),
+    ("instagram", "comments"): ("/free/instagram/comments", "post", "limit"),
 }
 
 SOCIAL_ACTIONS = {}
@@ -313,6 +351,37 @@ _ENDPOINT_FIELDS = {
         "video": {"type": "string", "required": True,
                   "description": "The video: a watch, youtu.be or shorts URL, or the 11-character id. "
                                  "Example: https://youtu.be/jNQXAC9IVRw."},
+    },
+    "/free/youtube/channel": {
+        "channel": {"type": "string", "required": True,
+                    "description": "The channel: a handle (@mkbhd), a channel URL or a channel id (UC...). "
+                                   "Example: @mkbhd."},
+    },
+    "/free/reddit/search": {
+        "query": {"type": "string", "required": True,
+                  "description": "What to search Reddit posts for. Example: 'deno vs bun'."},
+        "sort": {"type": "string", "default": "relevance",
+                 "enum": ["relevance", "new", "top", "comments"],
+                 "description": "relevance (default), new, top (highest score) or comments (most commented)."},
+        "postedWithin": {"type": "string", "default": "this-month",
+                         "enum": ["yesterday", "this-week", "this-month", "this-year", "all-time"]},
+        "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 25},
+    },
+    "/free/tiktok/comments": {
+        "video": {"type": "string", "required": True,
+                  "description": "The video: its URL or numeric id. "
+                                 "Example: https://www.tiktok.com/@nasa/video/7665075736742530317."},
+        "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 20},
+    },
+    "/free/instagram/profile": {
+        "handle": {"type": "string", "required": True,
+                   "description": "The account: a username, @username or profile URL. Example: natgeo."},
+    },
+    "/free/instagram/comments": {
+        "post": {"type": "string", "required": True,
+                 "description": "The post or reel: its URL or shortcode. "
+                                "Example: https://www.instagram.com/p/DAjfqrnOZ7a/."},
+        "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 50},
     },
     "/free/youtube/channel-videos": {
         "channel": {"type": "string", "required": True,
@@ -429,12 +498,23 @@ def _coerce_param(value, spec):
     return value
 
 
-def _normalize_social(r) -> list:
+_SINGLE_OBJECT_ENDPOINTS = {
+    "/free/youtube/video", "/free/youtube/channel", "/free/youtube/transcript",
+    "/free/reddit/post", "/free/reddit/user",
+    "/free/tiktok/profile", "/free/tiktok/video", "/free/tiktok/transcript",
+    "/free/x/profile", "/free/instagram/profile",
+}
+
+
+def _normalize_social(r, single: bool = False) -> list:
     if isinstance(r, list):
         items = r
     elif isinstance(r, dict):
-        lists = [v for v in r.values() if isinstance(v, list)]
-        items = lists[0] if len(lists) == 1 else [r]
+        if single:
+            items = [r]
+        else:
+            lists = [v for v in r.values() if isinstance(v, list)]
+            items = lists[0] if len(lists) == 1 else [r]
     elif r is None:
         items = []
     else:
@@ -494,7 +574,7 @@ def monid_social(a):
         if e.kind in ("exhausted", "rate") and SOCIAL_MODE_LIMIT_NOTE not in NOTES:
             NOTES.append(SOCIAL_MODE_LIMIT_NOTE)
         raise
-    results = _normalize_social(r)
+    results = _normalize_social(r, single=endpoint in _SINGLE_OBJECT_ENDPOINTS)
     if num not in (None, ""):
         try:
             results = results[: max(0, int(num))]

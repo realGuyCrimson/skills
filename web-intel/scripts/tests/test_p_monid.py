@@ -8,20 +8,49 @@ import pytest
 from wscore import core, p_monid
 
 
-def test_sft_endpoints_allowlist_has_the_23_free_paths():
+def test_sft_endpoints_allowlist_has_the_29_free_paths():
     assert isinstance(p_monid.SFT_ENDPOINTS, frozenset)
-    assert len(p_monid.SFT_ENDPOINTS) == 23
+    assert len(p_monid.SFT_ENDPOINTS) == 29
     assert p_monid.SFT_ENDPOINTS == frozenset({
-        "/free/youtube/search", "/free/youtube/video", "/free/youtube/channel-videos",
+        "/free/youtube/search", "/free/youtube/video", "/free/youtube/channel",
+        "/free/youtube/channel-videos",
         "/free/youtube/comments", "/free/youtube/transcript",
+        "/free/reddit/search",
         "/free/reddit/subreddit-posts", "/free/reddit/post", "/free/reddit/comments", "/free/reddit/user",
         "/free/tiktok/search", "/free/tiktok/profile", "/free/tiktok/video", "/free/tiktok/videos",
-        "/free/tiktok/transcript",
+        "/free/tiktok/comments", "/free/tiktok/transcript",
         "/free/x/search", "/free/x/profile", "/free/x/replies", "/free/x/followers",
-        "/free/instagram/posts", "/free/instagram/reels",
+        "/free/instagram/profile", "/free/instagram/posts", "/free/instagram/reels",
+        "/free/instagram/comments",
         "/free/linkedin/search", "/free/linkedin/enrich",
-        "/free/people/enrich",
+        "/free/people/enrich", "/free/people/search-by-description",
     })
+
+
+def test_sft_limits_line_lists_all_people_caps():
+    line = p_monid.SFT_LIMITS_LINE
+    assert "300/day" in line and "200/day" in line and "50/hour" in line
+    for endpoint in ("/free/linkedin/*", "/free/people/enrich", "/free/people/search-by-description"):
+        assert endpoint in line
+    assert "search-by-description 3/min" in line
+
+
+def test_new_sft_endpoints_send_max_cost_zero(fake_http):
+    for endpoint, body in [
+        ("/free/reddit/search", {"query": "deno"}),
+        ("/free/instagram/profile", {"handle": "natgeo"}),
+        ("/free/instagram/comments", {"post": "https://www.instagram.com/p/DAjfqrnOZ7a/"}),
+        ("/free/tiktok/comments", {"video": "https://www.tiktok.com/@nasa/video/7665075736742530317"}),
+        ("/free/youtube/channel", {"channel": "@mkbhd"}),
+        ("/free/people/search-by-description", {"description": "engineers in Berlin", "limit": 10}),
+    ]:
+        fake_http.add("POST", "api.monid.ai/v1/run", {
+            "runId": "r-" + endpoint.rsplit("/", 1)[-1], "status": "COMPLETED",
+            "providerResponse": {"httpStatus": 200}, "output": []})
+        assert p_monid.run_sft(endpoint, body) == []
+        sent = fake_http.calls[-1]["body"]
+        assert sent["provider"] == "sft" and sent["maxCost"] == 0
+        assert sent["endpoint"] == endpoint and sent["input"] == body
 
 
 def test_allowlist_refusal_makes_no_request(fake_http):

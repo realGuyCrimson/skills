@@ -49,6 +49,37 @@ def test_extract_builds_json_format_body(fake_http):
                                  "prompt": "the price"}]}
 
 
+def test_firecrawl_routed_url_matching_and_lookalikes():
+    assert fc.firecrawl_routed_url("https://www.linkedin.com/in/alice") == ("LinkedIn profile", 40)
+    assert fc.firecrawl_routed_url("https://linkedin.com/company/acme") == ("LinkedIn company page", 40)
+    assert fc.firecrawl_routed_url("https://www.linkedin.com/posts/abc") == ("LinkedIn post", 2)
+    assert fc.firecrawl_routed_url("https://www.linkedin.com/pulse/some-title") == ("LinkedIn post", 2)
+    assert fc.firecrawl_routed_url("https://www.linkedin.com/feed/update/urn:li:activity:1") == ("LinkedIn post", 2)
+    assert fc.firecrawl_routed_url("https://www.linkedin.com./in/alice") == ("LinkedIn profile", 40)
+    assert fc.firecrawl_routed_url("https://x.com./a/status/1") == ("X/Twitter post or profile", 5)
+    assert fc.firecrawl_routed_url("https://www.instagram.com/alice/") == ("Instagram", 21)
+    assert fc.firecrawl_routed_url("https://www.tiktok.com/@a/video/1") == ("TikTok video", 30)
+    assert fc.firecrawl_routed_url("https://x.com/a/status/1") == ("X/Twitter post or profile", 5)
+    assert fc.firecrawl_routed_url("https://mobile.twitter.com/a") == ("X/Twitter post or profile", 5)
+    for url in ("https://notlinkedin.com/in/alice", "https://linkedin.com.evil.test/in/alice",
+                "https://notx.com/a", "https://x.com.evil.test/a", "https://evil.test/?u=https://x.com/a",
+                "https://linkedin.com/jobs/view/abc"):
+        assert fc.firecrawl_routed_url(url) is None
+    assert "44 credits" in fc.firecrawl_routed_note("https://www.linkedin.com/in/alice",
+                                                   fc.firecrawl_routed_url("https://www.linkedin.com/in/alice"))
+    assert "2 credits" in fc.firecrawl_routed_note("https://www.linkedin.com/posts/abc",
+                                                   fc.firecrawl_routed_url("https://www.linkedin.com/posts/abc"))
+    assert "6 credits" in fc.firecrawl_routed_note("https://www.linkedin.com/posts/abc",
+                                                   fc.firecrawl_routed_url("https://www.linkedin.com/posts/abc"))
+
+
+def test_extract_notes_provider_routed_url(fake_http):
+    NOTES.clear()
+    fake_http.add("POST", "v2/scrape", {"success": True, "data": {"json": {"a": 1}}})
+    assert fc.firecrawl_extract("https://www.linkedin.com/company/acme", make_args(prompt="x")) == {"a": 1}
+    assert any("provider-routed URL" in n and "40 credits" in n and "44 credits" in n for n in NOTES)
+
+
 def test_extract_zdr_and_redact_flags(fake_http):
     NOTES.clear()
     fake_http.add("POST", "v2/scrape", {"success": True, "data": {"json": [{"a": 1}]}})
@@ -58,6 +89,15 @@ def test_extract_zdr_and_redact_flags(fake_http):
     assert body["formats"] == [{"type": "json", "prompt": "rows"}]
     assert body["zeroDataRetention"] is True and body["redactPII"] == {"mode": "fast"}
     assert any("zeroDataRetention" in n for n in NOTES) and any("redactPII" in n for n in NOTES)
+
+
+@pytest.mark.parametrize("kw", [{"zdr": True}, {"redact_pii": True}, {"redact_pii": {"mode": "fast"}}])
+def test_extract_routed_url_rejects_zdr_and_redact_before_request(fake_http, kw):
+    with pytest.raises(ProviderError) as e:
+        fc.firecrawl_extract("https://www.linkedin.com/in/alice", make_args(prompt="x", **kw))
+    assert e.value.kind == "unsupported"
+    assert "provider-routed" in e.value.msg and "linkedin.com/in/alice" in e.value.msg
+    assert fake_http.calls == []
 
 
 def test_extract_needs_schema_or_prompt():

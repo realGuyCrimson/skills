@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import argparse
 import glob
+import math
 
 from wscore.core import *  # noqa: F401,F403
 
 from .common import header  # noqa: F401
+from .i_firecrawl import FC_JSON_SURCHARGE_CREDITS, firecrawl_routed_note, firecrawl_routed_url
 from .i_tinyfish import AGENT_DEFAULT_STEPS, AGENT_STEP_COST
 from .output import ASK_ABOVE_USD, confirm_cost, flush_notes, info, read_rows, write_output  # noqa: F401
 from .registry import OPS
 
-# Published prices used for the pre-run estimate (USD). context.dev: Developer plan is $20 for 10,000 credits.
+# Published prices used for the pre-run estimate (USD). context.dev: since 2026-12-16 pay-as-you-go is
+# $2 per 1,000 credits ($0.002/credit).
 CTX_USD_PER_CREDIT = 0.002
 CTX_EXTRACT_CREDITS = 5      # 1 scrape + 4 for JSON extraction
 CTX_BRAND_CREDITS = 10       # per successful brand lookup
@@ -27,9 +30,10 @@ _BRAND_BY = {"context": {"domain", "name", "email", "ticker"}, "firecrawl": {"do
 
 def _fc_rate() -> float:
     try:
-        return float(cfg("WS_FIRECRAWL_USD_PER_CREDIT", "0.005") or 0.005)
+        rate = float(cfg("WS_FIRECRAWL_USD_PER_CREDIT", "0.005"))
     except (TypeError, ValueError):
         return 0.005
+    return rate if math.isfinite(rate) and rate > 0 else 0.005
 
 
 def _tinyfish_steps(a) -> int:
@@ -52,11 +56,22 @@ def _tinyfish_steps(a) -> int:
     return steps
 
 
-def _per_url_usd(p: str, a):
+def _fc_extract_credits(url, a):
+    """(credits, routed) for one Firecrawl /scrape JSON extraction of `url`."""
+    routed = firecrawl_routed_url(url) if url else None
+    if routed:
+        # Provider cost (upper bound) replaces the 1-credit base; json +4 still applies. Per the billing docs
+        # zeroDataRetention, lockdown and redactPII cannot be used on routed URLs, so their surcharges do not apply.
+        return routed[1] + FC_JSON_SURCHARGE_CREDITS, routed
+    credits = FC_JSON_CREDITS + (1 if getattr(a, "zdr", False) else 0)
+    credits += 4 if getattr(a, "redact_pii", None) else 0
+    return credits, None
+
+
+def _per_url_usd(p: str, a, url: str | None = None):
     """Documented cost of one extraction page on `p`, or None when the adapter documents none."""
     if p == "firecrawl":
-        credits = FC_JSON_CREDITS + (1 if getattr(a, "zdr", False) else 0)
-        credits += 4 if getattr(a, "redact_pii", None) else 0
+        credits, _ = _fc_extract_credits(url, a)
         return credits * _fc_rate()
     if p == "context":
         return CTX_EXTRACT_CREDITS * CTX_USD_PER_CREDIT
@@ -68,17 +83,67 @@ def _per_url_usd(p: str, a):
     return None
 
 
-def _estimate_extract(order: list, pages: int, a):
+def _provider_estimate(p: str, urls: list | int, a):
+    """(cost or None, notes) for one extract provider serving every URL/page in the run."""
+    pages = urls if isinstance(urls, int) else len(urls)
+    if p == "firecrawl" and not isinstance(urls, int):
+        total = 0.0
+        notes = []
+        for u in urls:
+            total += _per_url_usd(p, a, u)
+            _, routed = _fc_extract_credits(u, a)
+            if routed:
+                note = firecrawl_routed_note(u, routed)
+                if note not in notes:
+                    notes.append(note)
+        return total, notes
+    per = _per_url_usd(p, a)
+    if per is None:
+        return None, [f"{p} publishes no per-page price, so the cost of this run is not estimated"]
+    return per * pages, []
+
+
+def _estimate_extract(order: list, urls: list | int, a):
     """Cost of the provider that would serve the pages first (the cheapest published price wins only by order)."""
     for p in order:
         if p not in OPS.get("extract", {}) or unavailable_reason(p, "extract"):
             continue
-        per = _per_url_usd(p, a)
-        if per is None:
-            NOTES.append(f"{p} publishes no per-page price, so the cost of this run is not estimated")
-            return None
-        return per * pages
+        est, notes = _provider_estimate(p, urls, a)
+        for note in notes:
+            if note not in NOTES:
+                NOTES.append(note)
+        return est
     return None
+
+
+def _extract_order_within_allowance(order: list, urls: list, a) -> list:
+    """Drop fallback providers whose full-run estimate would exceed the spend allowance."""
+    # Both limits apply: --max-cost always, and the confirmation threshold unless --yes (a higher cap is not consent).
+    limits = []
+    cap = getattr(a, "max_cost", None)
+    if cap is not None:
+        limits.append((cap, f"--max-cost ${cap:.2f}"))
+    if not getattr(a, "yes", False):
+        limits.append((ASK_ABOVE_USD, f"the ${ASK_ABOVE_USD:.2f} confirmation threshold without --yes"))
+    allowance, label = min(limits, key=lambda x: x[0]) if limits else (None, "")
+    kept, first_seen = [], False
+    for p in order:
+        if p not in OPS.get("extract", {}) or unavailable_reason(p, "extract"):
+            kept.append(p)
+            continue
+        if not first_seen:
+            first_seen = True
+            kept.append(p)
+            continue
+        est, notes = _provider_estimate(p, urls, a)
+        if allowance is not None and est is not None and est > allowance + 1e-9:
+            NOTES.append(f"{p} dropped from the fallback chain: estimated ${est:.2f} for this run is above {label}")
+            continue
+        for note in notes:
+            if note not in NOTES:
+                NOTES.append(note)
+        kept.append(p)
+    return kept
 
 
 def _read_urls(path: str) -> list:
@@ -132,6 +197,43 @@ def _redact_pii(a):
     return True
 
 
+def _privacy_flags(a) -> list:
+    flags = []
+    if getattr(a, "zdr", False):
+        flags.append("--zdr (zeroDataRetention)")
+    if getattr(a, "redact_pii", None):
+        flags.append("--redact-pii (redactPII)")
+    return flags
+
+
+def _restrict_privacy_order(op: str, order: list, a) -> list:
+    """With --zdr/--redact-pii only Firecrawl may receive the request: restrict to it or die before sending."""
+    flags = _privacy_flags(a)
+    if not flags:
+        return order
+    joined = " and ".join(flags)
+    if "firecrawl" not in order or "firecrawl" not in OPS.get(op, {}):
+        die(f"{joined}: only Firecrawl honours these privacy flags, but Firecrawl is not in the provider order; "
+            "use -p firecrawl (and drop --only from providers other than firecrawl)")
+    why = unavailable_reason("firecrawl", op)
+    if why:
+        die(f"{joined}: only Firecrawl honours these privacy flags, but Firecrawl is unavailable "
+            f"({why[1]}); refusing to send the request to another provider")
+    return ["firecrawl"]
+
+
+def _refuse_firecrawl_privacy_routes(order: list, urls: list, a) -> None:
+    """Die before any request for provider-routed URLs, which Firecrawl cannot combine with the privacy flags."""
+    flags = _privacy_flags(a)
+    if not flags:
+        return
+    routed = [u for u in urls if firecrawl_routed_url(u)]
+    if not routed:
+        return
+    die(f"Firecrawl rejects {' and '.join(flags)} on provider-routed URL(s): {', '.join(routed)}; "
+        "provider-routed URLs cannot use zeroDataRetention or redactPII. Drop the flag to extract these URLs.")
+
+
 def _extract_record(url: str, order: list, a):
     try:
         p, data, _, _ = run_chain("extract", order, OPS["extract"], lambda q, fn: fn(url, a))
@@ -166,10 +268,19 @@ def _out_fmt(out: str | None) -> str:
     return pathlib.Path(out).suffix.lower().lstrip(".") if out else "json"
 
 
+def _unswallow_redact_pii_url(a) -> None:
+    """Argparse's optional --redact-pii value swallows a following URL; treat it as a URL and plain true."""
+    v = getattr(a, "redact_pii", None)
+    if isinstance(v, str) and re.match(r"^(https?://|(?!\{)[\w-]+(\.[\w-]+)+(/|:\d|$))", v.strip(), re.I):
+        a.urls = [v.strip()] + list(getattr(a, "urls", None) or [])
+        a.redact_pii = "true"
+
+
 def cmd_extract(a):
     a.schema = load_json_arg(getattr(a, "schema", None), "schema")
     if not a.schema and not getattr(a, "prompt", None):
         die("extract needs --schema and/or --prompt")
+    _unswallow_redact_pii_url(a)
     a.redact_pii = _redact_pii(a)
     try:
         workers = int(getattr(a, "concurrency", None) or 4)
@@ -179,8 +290,11 @@ def cmd_extract(a):
         die("--concurrency must be a positive integer")
     urls = _gather_urls(a)
     order = build_order("extract", a.provider, a.only)
+    order = _restrict_privacy_order("extract", order, a)
+    _refuse_firecrawl_privacy_routes(order, urls, a)
+    order = _extract_order_within_allowance(order, urls, a)
 
-    estimate = _estimate_extract(order, len(urls), a)
+    estimate = _estimate_extract(order, urls, a)
     # One page is confirmed too when its estimate is already above the ask threshold (a TinyAgent run is) or a
     # cap was given (so the cap is honoured before the first call).
     if len(urls) > 1 or (estimate is not None and (estimate > ASK_ABOVE_USD
@@ -301,6 +415,7 @@ def cmd_parse(a):
     if not paths:
         die("parse: no files matched")
     order = build_order("parse", a.provider, a.only)
+    order = _restrict_privacy_order("parse", order, a)
     estimate = _estimate_parse(order, paths, a)
     confirm_cost(estimate, a, f"parse {len(paths)} file(s)")
     try:

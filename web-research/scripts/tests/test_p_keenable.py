@@ -58,6 +58,31 @@ def test_search_sends_new_fields_and_parses(fake_http):
     assert p_keenable._LAST_BALANCE == "396.48"
 
 
+def test_search_multiple_includes_use_site_or_operators(fake_http):
+    fake_http.add("POST", "api.keenable.ai/v1/search", {"mode": "pro", "results": [
+        {"title": "A", "url": "https://un.org/1", "snippet": "s"},
+        {"title": "B", "url": "https://wikipedia.org/1", "snippet": "s"}]})
+    p_keenable.keenable_search(make_args(query="climate treaty", num=4,
+                                         include=["un.org", "wikipedia.org"],
+                                         exclude=["pinterest.com"]))
+    body = fake_http.calls[0]["body"]
+    assert body["query"] == "climate treaty site:un.org OR site:wikipedia.org"
+    assert "site" not in body
+    assert body["exclude_domains"] == ["pinterest.com"]
+    assert core.NOTES == []
+
+
+def test_search_single_include_keeps_site_field(fake_http):
+    fake_http.add("POST", "api.keenable.ai/v1/search", {"mode": "pro", "results": [
+        {"title": "A", "url": "https://un.org/1", "snippet": "s"}]})
+    p_keenable.keenable_search(make_args(query="climate treaty", num=4, include=["un.org"]))
+    body = fake_http.calls[0]["body"]
+    assert body["site"] == "un.org"
+    assert body["query"] == "climate treaty"
+    assert "site:" not in body["query"]
+    assert core.NOTES == []
+
+
 def test_search_omits_optional_fields(fake_http):
     fake_http.add("POST", "api.keenable.ai/v1/search", {"mode": "pro", "results": [
         {"title": "A", "url": "https://a.com/1", "snippet": "s"}]})

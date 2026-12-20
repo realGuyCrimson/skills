@@ -73,6 +73,89 @@ def test_monitor_list_sends_the_limit_flag(fake_http, capsys):
     assert json.loads(capsys.readouterr().out) == []
 
 
+def test_monitor_url_create_via_exa_requires_webhook(capsys):
+    with pytest.raises(SystemExit) as e:
+        main(["monitor", "create", "--target", "https://example.com/pricing",
+              "--schedule", "daily", "-p", "exa", "--only"])
+    assert e.value.code == 2
+    assert "--webhook" in capsys.readouterr().err
+
+
+def test_monitor_url_create_and_list_via_cli(fake_http, capsys):
+    fake_http.add("POST", "api.exa.ai/monitors", {
+        "id": "u1", "type": "url", "status": "active", "name": "Prices",
+        "urls": ["https://a.example.org/x", "https://b.example.org/y"],
+        "instructions": "Report price changes", "trigger": {"type": "interval", "period": "6h"},
+        "webhook": {"url": "https://hooks.acme.io/exa", "events": ["monitor.run.completed"]},
+        "webhookSecret": "whsec_1"})
+    main(["monitor", "create", "--target", "https://a.example.org/x https://b.example.org/y",
+          "--schedule", "every 6 hours", "--goal", "Report price changes",
+          "--webhook", "https://hooks.acme.io/exa", "-p", "exa", "--only"])
+    body = fake_http.calls[0]["body"]
+    assert body["type"] == "url"
+    assert body["urls"] == ["https://a.example.org/x", "https://b.example.org/y"]
+    assert body["instructions"] == "Report price changes"
+    assert body["webhook"]["url"] == "https://hooks.acme.io/exa"
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == "exa:u1" and out["type"] == "url"
+    assert out["target"] == ["https://a.example.org/x", "https://b.example.org/y"]
+    assert out["webhook_secret"] == "whsec_1"
+
+    fake_http.add("GET", "api.exa.ai/monitors", {"data": [
+        {"id": "s1", "type": "search", "status": "active", "search": {"query": "x"},
+         "trigger": {"period": "1d"}},
+        {"id": "u1", "type": "url", "status": "active", "urls": ["https://a.example.org/x"],
+         "trigger": {"period": "6h"}}]})
+    main(["monitor", "list", "-p", "exa", "--only"])
+    assert fake_http.calls[-1]["params"]["type"] == "all"
+    rows = json.loads(capsys.readouterr().out)
+    assert [r["id"] for r in rows] == ["exa:s1", "exa:u1"]
+    assert [r["type"] for r in rows] == ["search", "url"]
+
+
+def test_monitor_multi_url_target_restricts_chain_to_exa(fake_http, capsys):
+    fake_http.add("POST", "api.exa.ai/monitors", {
+        "id": "u1", "type": "url", "status": "active",
+        "urls": ["https://a.example.org/x", "https://b.example.org/y"], "trigger": None})
+    main(["monitor", "create", "--target", "https://a.example.org/x https://b.example.org/y",
+          "--schedule", "daily", "--webhook", "https://hooks.acme.io/exa"])
+    assert len(fake_http.calls) == 1
+    assert fake_http.calls[0]["url"] == "https://api.exa.ai/monitors"
+    assert fake_http.calls[0]["body"]["urls"] == ["https://a.example.org/x", "https://b.example.org/y"]
+    assert json.loads(capsys.readouterr().out)["id"] == "exa:u1"
+
+
+def test_monitor_multi_url_target_dies_when_exa_excluded(fake_http, capsys):
+    with pytest.raises(SystemExit) as e:
+        main(["monitor", "create", "--target", "https://a.example.org/x https://b.example.org/y",
+              "--schedule", "daily", "-p", "firecrawl", "--only"])
+    assert e.value.code == 1
+    assert "Exa" in capsys.readouterr().err
+    assert fake_http.calls == []
+
+
+def test_monitor_multi_url_target_dies_when_exa_unavailable(fake_http, capsys, monkeypatch):
+    import wscore.core as core
+    monkeypatch.setitem(core.ENV, "EXA_API_KEY", "")
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    with pytest.raises(SystemExit) as e:
+        main(["monitor", "create", "--target", "https://a.example.org/x https://b.example.org/y",
+              "--schedule", "daily"])
+    assert e.value.code == 1
+    assert "unavailable" in capsys.readouterr().err
+    assert fake_http.calls == []
+
+
+@pytest.mark.parametrize("provider", ["firecrawl", "exa"])
+def test_monitor_mixed_url_and_words_dies_before_provider(fake_http, capsys, provider):
+    with pytest.raises(SystemExit) as e:
+        main(["monitor", "create", "--target", "https://a.example.org/x and some words",
+              "--schedule", "daily", "-p", provider, "--only"])
+    assert e.value.code == 1
+    assert "mixes" in capsys.readouterr().err
+    assert fake_http.calls == []
+
+
 def test_monitor_live_maps_to_live_schedule(fake_http, capsys):
     fake_http.add("POST", "api.keenable.ai/v2/monitors", {"id": "k1", "status": "active"})
     main(["monitor", "create", "--target", "ai chips", "--live", "-p", "keenable", "--only"])

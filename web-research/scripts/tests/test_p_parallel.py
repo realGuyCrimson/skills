@@ -154,6 +154,109 @@ def test_fetch_lookback_error_is_unsupported(fake_http):
     assert e.value.kind == "unsupported"
 
 
+# --- Extract advanced mode (P3) -------------------------------------------------------------------------------
+
+
+def test_fetch_advanced_sends_mode_objective_timeout_price_final_url_and_warnings(fake_http):
+    fake_http.add("POST", "api.parallel.ai/v1/extract", {"results": [{
+        "url": "https://a.com/x", "final_url": "https://a.com/y", "title": "A",
+        "full_content": "x" * 900}], "errors": [], "warnings": [
+        {"type": "warning", "message": "Requested content not found. Output may be incomplete.",
+         "detail": {"urls": ["https://a.com/x"]}}]})
+    res = p_parallel.parallel_fetch("https://a.com/x", make_args(advanced=True, question=None))
+    call = fake_http.calls[0]
+    assert call["body"]["mode"] == "advanced"
+    assert call["body"]["objective"]
+    assert call["body"]["advanced_settings"]["full_content"] is True
+    assert call["timeout"] >= 300
+    assert res["final_url"] == "https://a.com/y"
+    assert "Requested content not found" in _notes()
+    assert "$5 per 1,000 URLs" in _notes()
+
+
+def test_fetch_advanced_uses_question_as_objective_and_returns_passages(fake_http):
+    fake_http.add("POST", "api.parallel.ai/v1/extract", {"results": [{
+        "url": "https://a.com/x", "title": "A", "excerpts": ["price is $10"]}], "errors": []})
+    res = p_parallel.parallel_fetch("https://a.com/x", make_args(advanced=True, question="What is the price?"))
+    body = fake_http.calls[0]["body"]
+    assert body["mode"] == "advanced"
+    assert body["objective"] == "What is the price?"
+    assert "full_content" not in body.get("advanced_settings", {})
+    assert fake_http.calls[0]["timeout"] >= 300
+    assert res["passages"] == ["price is $10"]
+
+
+def test_fetch_advanced_respects_explicit_timeout(fake_http):
+    fake_http.add("POST", "api.parallel.ai/v1/extract", {"results": [{
+        "url": "https://a.com/x", "title": "A", "full_content": "x" * 900}], "errors": []})
+    p_parallel.parallel_fetch("https://a.com/x", make_args(advanced=True, timeout=450))
+    assert fake_http.calls[0]["timeout"] == 510
+
+
+def test_fetch_advanced_default_client_timeout_is_600(fake_http):
+    fake_http.add("POST", "api.parallel.ai/v1/extract", {"results": [{
+        "url": "https://a.com/x", "title": "A", "full_content": "x" * 900}], "errors": []})
+    p_parallel.parallel_fetch("https://a.com/x", make_args(advanced=True, timeout=None))
+    assert fake_http.calls[0]["timeout"] == 600
+
+
+def test_fetch_advanced_client_timeout_exceeds_server_fetch_policy_by_60s(fake_http):
+    fake_http.add("POST", "api.parallel.ai/v1/extract", {"results": [{
+        "url": "https://a.com/x", "title": "A", "full_content": "x" * 900}], "errors": []})
+    p_parallel.parallel_fetch("https://a.com/x", make_args(advanced=True, timeout=450, fresh=True))
+    call = fake_http.calls[0]
+    server = call["body"]["advanced_settings"]["fetch_policy"]["timeout_seconds"]
+    assert server == 450
+    assert call["timeout"] >= server + 60
+
+
+def test_search_tolerates_malformed_warnings(fake_http):
+    fake_http.add("POST", "api.parallel.ai/v1/search",
+                  {"results": [{"url": "https://a.com/x", "title": "A"}], "warnings": "not a list"}, once=True)
+    res = p_parallel.parallel_search(make_args(query="x", num=3))
+    assert res["results"][0]["url"] == "https://a.com/x"
+    fake_http.add("POST", "api.parallel.ai/v1/search",
+                  {"results": [{"url": "https://a.com/x", "title": "A"}],
+                   "warnings": [None, "text", 42, {"message": "real warning"}]})
+    core.NOTES.clear()
+    p_parallel.parallel_search(make_args(query="x", num=3))
+    assert any("real warning" in n for n in core.NOTES)
+
+
+def test_extract_tolerates_malformed_warnings_and_detail_urls(fake_http):
+    fake_http.add("POST", "api.parallel.ai/v1/extract", {"results": [{
+        "url": "https://a.com/x", "title": "A", "full_content": "x" * 900}], "errors": [],
+        "warnings": [None, "text", 42, {"message": "bad urls", "detail": {"urls": "https://a.com/x"}},
+                     {"message": "bad detail", "detail": "oops"}]}, once=True)
+    res = p_parallel.parallel_fetch("https://a.com/x", make_args(question=None))
+    assert res["url"] == "https://a.com/x"
+    assert any("bad urls" in n for n in core.NOTES)
+    assert any("bad detail" in n for n in core.NOTES)
+    fake_http.add("POST", "api.parallel.ai/v1/extract", {"results": [{
+        "url": "https://a.com/x", "title": "A", "full_content": "x" * 900}], "errors": [],
+        "warnings": "not a list"})
+    core.NOTES.clear()
+    p_parallel.parallel_fetch("https://a.com/x", make_args(question=None))
+    assert core.NOTES == []
+
+
+def test_fetch_advanced_rejected_on_eu(fake_http, monkeypatch):
+    monkeypatch.setenv("WS_EU", "1")
+    with pytest.raises(core.ProviderError) as e:
+        p_parallel.parallel_fetch("https://a.com/x", make_args(advanced=True))
+    assert e.value.kind == "unsupported"
+    assert fake_http.calls == []
+
+
+def test_fetch_without_advanced_keeps_fast_default(fake_http):
+    fake_http.add("POST", "api.parallel.ai/v1/extract", {"results": [{
+        "url": "https://a.com/x", "title": "A", "full_content": "x" * 900}], "errors": []})
+    p_parallel.parallel_fetch("https://a.com/x", make_args(question=None))
+    call = fake_http.calls[0]
+    assert "mode" not in call["body"]
+    assert call["timeout"] == 100
+
+
 # --- Images (A8) ---------------------------------------------------------------------------------------------
 
 
@@ -228,6 +331,19 @@ def test_flights_request_and_parse(fake_http):
     r = res["results"][0]
     assert r["summary"] == f"AA 276: SFO {depart} 22:38 → JFK {depart} 07:00"
     assert (r["price"], r["currency"], r["airline"], r["stops"], r["duration"]) == (169.4, "USD", "American", 0, 322)
+    assert "deprecated" in _notes()
+
+
+def test_flights_single_origin_destination_uses_new_fields(fake_http):
+    depart = (dt.date.today() + dt.timedelta(days=60)).isoformat()
+    fake_http.add("POST", "api.parallel.ai/v1/flights/search", {"results": [{
+        "url": "https://aa.com/book", "price": 100, "outbound": {"segments": []}}]})
+    p_parallel.parallel_flights(make_args(origin="sfo", destination="jfk", depart=depart))
+    body = fake_http.calls[0]["body"]
+    assert body["origin"] == "SFO"
+    assert body["destination"] == "JFK"
+    assert "origins" not in body and "destinations" not in body
+    assert "deprecated" not in _notes()
 
 
 def test_flights_rejects_overlapping_airports(fake_http):
@@ -440,16 +556,31 @@ def test_finisher_reads_interaction_from_state(fake_http):
 # --- EU residency (A12) --------------------------------------------------------------------------------------
 
 
-def test_eu_search_uses_eu_base_and_basic(fake_http, monkeypatch):
+def test_eu_search_allows_turbo_fast_and_basic(fake_http, monkeypatch):
     monkeypatch.setenv("WS_EU", "1")
     fake_http.add("POST", "eu.parallel.ai/v1/search", _search_reply())
-    res = p_parallel.parallel_search(make_args(query="x", num=30, fast=True))
+    res = p_parallel.parallel_search(make_args(query="x", num=3, fast=True))
+    call = fake_http.calls[0]
+    assert call["url"] == "https://eu.parallel.ai/v1/search"
+    assert call["body"]["mode"] == "turbo"
+    assert res["mode"] == "turbo"
+    assert "basic" not in _notes()
+    p_parallel.parallel_search(make_args(query="x", num=3, mode="fast"))
+    assert fake_http.calls[-1]["body"]["mode"] == "fast"
+    p_parallel.parallel_search(make_args(query="x", num=3, mode="basic"))
+    assert fake_http.calls[-1]["body"]["mode"] == "basic"
+
+
+def test_eu_search_advanced_falls_back_to_basic_with_note_and_cap(fake_http, monkeypatch):
+    monkeypatch.setenv("WS_EU", "1")
+    fake_http.add("POST", "eu.parallel.ai/v1/search", _search_reply())
+    res = p_parallel.parallel_search(make_args(query="x", num=30, deep=True))
     call = fake_http.calls[0]
     assert call["url"] == "https://eu.parallel.ai/v1/search"
     assert call["body"]["mode"] == "basic"
     assert call["body"]["advanced_settings"]["max_results"] == 20
     assert res["mode"] == "basic"
-    assert "basic mode only" in _notes()
+    assert "advanced" in _notes() and "basic" in _notes()
 
 
 def test_eu_fetch_uses_eu_base(fake_http, monkeypatch):

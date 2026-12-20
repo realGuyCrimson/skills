@@ -51,8 +51,10 @@ EXPECTED_MAP = [
     (("youtube", "search"), ("/free/youtube/search", "query", "limit")),
     (("youtube", "video"), ("/free/youtube/video", "video", None)),
     (("youtube", "channel"), ("/free/youtube/channel-videos", "channel", "limit")),
+    (("youtube", "profile"), ("/free/youtube/channel", "channel", None)),
     (("youtube", "comments"), ("/free/youtube/comments", "video", "limit")),
     (("youtube", "transcript"), ("/free/youtube/transcript", "video", None)),
+    (("reddit", "search"), ("/free/reddit/search", "query", "limit")),
     (("reddit", "subreddit"), ("/free/reddit/subreddit-posts", "subreddit", "limit")),
     (("reddit", "post"), ("/free/reddit/post", "post", None)),
     (("reddit", "comments"), ("/free/reddit/comments", "post", "limit")),
@@ -61,24 +63,27 @@ EXPECTED_MAP = [
     (("tiktok", "profile"), ("/free/tiktok/profile", "handle", None)),
     (("tiktok", "video"), ("/free/tiktok/video", "video", None)),
     (("tiktok", "videos"), ("/free/tiktok/videos", "handle", "limit")),
+    (("tiktok", "comments"), ("/free/tiktok/comments", "video", "limit")),
     (("tiktok", "transcript"), ("/free/tiktok/transcript", "video", None)),
     (("x", "search"), ("/free/x/search", "query", "limit")),
     (("x", "profile"), ("/free/x/profile", "handle", None)),
     (("x", "replies"), ("/free/x/replies", "post", "limit")),
     (("x", "followers"), ("/free/x/followers", "handle", "limit")),
+    (("instagram", "profile"), ("/free/instagram/profile", "handle", None)),
     (("instagram", "posts"), ("/free/instagram/posts", "handle", "limit")),
     (("instagram", "reels"), ("/free/instagram/reels", "handle", "limit")),
+    (("instagram", "comments"), ("/free/instagram/comments", "post", "limit")),
 ]
 
 
 def test_social_map_and_actions_match_inspected_endpoints():
     assert i_monid.SOCIAL_MAP == dict(EXPECTED_MAP)
     assert i_monid.SOCIAL_ACTIONS == {
-        "youtube": ["search", "video", "channel", "comments", "transcript"],
-        "reddit": ["subreddit", "post", "comments", "user"],
-        "tiktok": ["search", "profile", "video", "videos", "transcript"],
+        "youtube": ["search", "video", "channel", "profile", "comments", "transcript"],
+        "reddit": ["search", "subreddit", "post", "comments", "user"],
+        "tiktok": ["search", "profile", "video", "videos", "comments", "transcript"],
         "x": ["search", "profile", "replies", "followers"],
-        "instagram": ["posts", "reels"],
+        "instagram": ["profile", "posts", "reels", "comments"],
     }
 
 
@@ -121,6 +126,104 @@ def test_people_search_no_criteria_is_unsupported(monkeypatch):
         i_monid.monid_people(a)
     assert e.value.kind == "unsupported"
     assert fake.calls == []
+
+
+def test_people_search_free_text_falls_back_to_description(monkeypatch):
+    fake = _fake(monkeypatch, {
+        "/free/linkedin/search": core.ProviderError("empty", "not found", 404),
+        "/free/people/search-by-description": {"people": [{
+            "name": "Alex Kim", "title": "CTO", "company": "Acme", "location": "Berlin",
+            "linkedinUrl": "https://www.linkedin.com/in/alexkim"}]},
+    })
+    res = i_monid.monid_people(_args(action="search", query="CTOs at Berlin startups", filters={}, num=5))
+    assert [c["endpoint"] for c in fake.calls] == [
+        "/free/linkedin/search", "/free/people/search-by-description"]
+    assert fake.calls[0]["body"] == {"keywords": "CTOs at Berlin startups", "limit": 5}
+    assert fake.calls[1]["body"] == {"description": "CTOs at Berlin startups", "limit": 5}
+    assert fake.calls[1]["kwargs"] == {"timeout": i_monid.DESCRIPTION_TIMEOUT}
+    assert res["mode"] == "monid sft people search-by-description (free)"
+    assert res["records"][0]["name"] == "Alex Kim"
+    assert res["records"][0]["linkedin"] == "https://www.linkedin.com/in/alexkim"
+    assert res["records"][0]["emails"] == [] and res["records"][0]["email"] is None
+    assert any("search-by-description" in n and "fell back" in n for n in core.NOTES)
+
+
+def test_people_search_empty_list_also_falls_back(monkeypatch):
+    fake = _fake(monkeypatch, {
+        "/free/linkedin/search": {"people": []},
+        "/free/people/search-by-description": [{"name": "B", "title": "Dev"}],
+    })
+    res = i_monid.monid_people(_args(action="search", query="developers in Paris", filters=None, num=None))
+    assert [c["endpoint"] for c in fake.calls] == [
+        "/free/linkedin/search", "/free/people/search-by-description"]
+    assert fake.calls[1]["body"] == {"description": "developers in Paris", "limit": 10}
+    assert res["records"][0]["name"] == "B"
+
+
+def test_people_search_filters_disable_description_fallback(monkeypatch):
+    fake = _fake(monkeypatch, {"/free/linkedin/search": core.ProviderError("empty", "not found", 404)})
+    a = _args(action="search", query="growth", filters={"title": "VP Growth", "company": "Acme"}, num=5)
+    with pytest.raises(core.ProviderError) as e:
+        i_monid.monid_people(a)
+    assert e.value.kind == "empty"
+    assert [c["endpoint"] for c in fake.calls] == ["/free/linkedin/search"]
+    assert not any("fell back" in n for n in core.NOTES)
+
+
+def test_people_search_description_fallback_empty_raises_empty(monkeypatch):
+    fake = _fake(monkeypatch, {
+        "/free/linkedin/search": core.ProviderError("empty", "not found", 404),
+        "/free/people/search-by-description": {"people": []},
+    })
+    with pytest.raises(core.ProviderError) as e:
+        i_monid.monid_people(_args(action="search", query="astronauts on mars", filters={}, num=3))
+    assert e.value.kind == "empty"
+    assert len(fake.calls) == 2
+
+
+def test_people_search_non_empty_error_does_not_fall_back(monkeypatch):
+    fake = _fake(monkeypatch, {
+        "/free/linkedin/search": core.ProviderError("exhausted", "daily free limit reached", 429)})
+    with pytest.raises(core.ProviderError) as e:
+        i_monid.monid_people(_args(action="search", query="astronauts on mars", filters={}, num=3))
+    assert e.value.kind == "exhausted"
+    assert [c["endpoint"] for c in fake.calls] == ["/free/linkedin/search"]
+
+
+def test_people_search_description_fallback_caps_num_and_notes_cap(monkeypatch):
+    fake = _fake(monkeypatch, {
+        "/free/linkedin/search": {"people": []},
+        "/free/people/search-by-description": {"people": [{"name": f"P{i}"} for i in range(12)]},
+    })
+    res = i_monid.monid_people(_args(action="search", query="experienced product designers", filters={}, num=15))
+    assert fake.calls[1]["body"] == {"description": "experienced product designers", "limit": 10}
+    assert len(res["records"]) == 10
+    assert any("capped at 10" in n for n in core.NOTES)
+
+
+@pytest.mark.parametrize("query", ["Jane", "Jane Doe", "a b"])
+def test_people_search_description_fallback_requires_three_words(monkeypatch, query):
+    fake = _fake(monkeypatch, {
+        "/free/linkedin/search": {"people": []},
+        "/free/people/search-by-description": {"people": [{"name": "B", "title": "Dev"}]},
+    })
+    with pytest.raises(core.ProviderError) as e:
+        i_monid.monid_people(_args(action="search", query=query, filters={}, num=5))
+    assert e.value.kind == "empty"
+    assert [c["endpoint"] for c in fake.calls] == ["/free/linkedin/search"]
+    assert not any("search-by-description" in n for n in core.NOTES)
+
+
+def test_people_search_description_fallback_truncates_to_500_chars(monkeypatch):
+    query = "CTO at Berlin startup " * 40
+    fake = _fake(monkeypatch, {
+        "/free/linkedin/search": {"people": []},
+        "/free/people/search-by-description": {"people": [{"name": "B", "title": "Dev"}]},
+    })
+    res = i_monid.monid_people(_args(action="search", query=query, filters={}, num=5))
+    assert res["records"][0]["name"] == "B"
+    assert fake.calls[1]["body"]["description"] == query[:500]
+    assert any("truncated" in n and "500" in n for n in core.NOTES)
 
 
 # --- people: enrich --------------------------------------------------------------------------------
@@ -303,8 +406,11 @@ def test_people_unknown_action_is_unsupported(monkeypatch):
 
 def _target_for(platform, action, field):
     if field == "post":
-        return ("https://x.com/NASA/status/1863613367423541248" if platform == "x"
-                else "https://www.reddit.com/r/Deno/comments/1xvtz0z/")
+        if platform == "x":
+            return "https://x.com/NASA/status/1863613367423541248"
+        if platform == "instagram":
+            return "https://www.instagram.com/p/DAjfqrnOZ7a/"
+        return "https://www.reddit.com/r/Deno/comments/1xvtz0z/"
     if field == "video":
         return ("https://www.tiktok.com/@nasa/video/7665075736742530317" if platform == "tiktok"
                 else "https://youtu.be/jNQXAC9IVRw")
@@ -375,6 +481,57 @@ def test_social_params_are_coerced_by_endpoint_schema(monkeypatch):
         "subreddit": "python"}
 
 
+def test_social_new_endpoint_fields_and_limits(monkeypatch):
+    fake = _fake(monkeypatch, {
+        "/free/reddit/search": {"posts": [{"id": "p1"}]},
+        "/free/instagram/profile": {"handle": "natgeo", "followers": 100},
+        "/free/instagram/comments": [{"id": "c1"}],
+        "/free/tiktok/comments": {"comments": [{"id": "t1"}]},
+        "/free/youtube/channel": {"handle": "@mkbhd", "followers": 1},
+    })
+    i_monid.monid_social(types.SimpleNamespace(
+        platform="reddit", action="search", target="deno vs bun", num=999, params=None))
+    assert fake.calls[-1]["body"] == {"query": "deno vs bun", "limit": 25}
+    assert any("at most 25" in n for n in core.NOTES)
+
+    res = i_monid.monid_social(types.SimpleNamespace(
+        platform="instagram", action="profile", target="natgeo", num=None, params=None))
+    assert fake.calls[-1]["body"] == {"handle": "natgeo"}
+    assert res["results"] == [{"handle": "natgeo", "followers": 100}]
+
+    i_monid.monid_social(types.SimpleNamespace(
+        platform="instagram", action="comments", target="https://www.instagram.com/p/DAjfqrnOZ7a/",
+        num=99, params={"limit": "50"}))
+    assert fake.calls[-1]["body"]["limit"] == 50
+    assert fake.calls[-1]["body"]["post"] == "https://www.instagram.com/p/DAjfqrnOZ7a/"
+
+    i_monid.monid_social(types.SimpleNamespace(
+        platform="tiktok", action="comments",
+        target="https://www.tiktok.com/@nasa/video/7665075736742530317", num=None, params={"limit": "999"}))
+    assert fake.calls[-1]["body"]["limit"] == 20
+    assert any("at most 20" in n for n in core.NOTES)
+
+    res = i_monid.monid_social(types.SimpleNamespace(
+        platform="youtube", action="profile", target="@mkbhd", num=None, params=None))
+    assert fake.calls[-1]["body"] == {"channel": "@mkbhd"}
+    assert res["results"] == [{"handle": "@mkbhd", "followers": 1}]
+
+
+def test_social_new_actions_missing_target_uses_schema(monkeypatch):
+    fake = _fake(monkeypatch, {})
+    for platform, action, needle in [
+        ("reddit", "search", "What to search Reddit posts for"),
+        ("instagram", "comments", "The post or reel"),
+        ("tiktok", "comments", "The video: its URL or numeric id"),
+        ("instagram", "profile", "The account: a username"),
+        ("youtube", "profile", "The channel: a handle"),
+    ]:
+        with pytest.raises(core.ProviderError) as e:
+            i_monid.monid_social(types.SimpleNamespace(platform=platform, action=action, target=None))
+        assert e.value.kind == "unsupported" and needle in e.value.msg
+    assert fake.calls == []
+
+
 def test_social_param_coercion_helper_types():
     integer = {"type": "integer"}
     boolean = {"type": "boolean"}
@@ -420,6 +577,28 @@ def test_social_normalize_dict_with_two_lists_is_one_item(monkeypatch):
     _fake(monkeypatch, {"/free/youtube/transcript": reply})
     res = i_monid.monid_social(types.SimpleNamespace(
         platform="youtube", action="transcript", target="jNQXAC9IVRw", num=None, params=None))
+    assert res["results"] == [reply]
+
+
+@pytest.mark.parametrize("platform, action, target, endpoint, reply", [
+    ("instagram", "profile", "natgeo", "/free/instagram/profile",
+     {"handle": "natgeo", "followers": 100, "posts": [{"id": "p1"}]}),
+    ("youtube", "profile", "@mkbhd", "/free/youtube/channel",
+     {"handle": "@mkbhd", "videos": [{"id": "v1"}]}),
+    ("youtube", "video", "jNQXAC9IVRw", "/free/youtube/video",
+     {"id": "v1", "formats": [{"quality": "hd"}]}),
+    ("tiktok", "profile", "nasa", "/free/tiktok/profile",
+     {"handle": "nasa", "videos": [{"id": "t1"}]}),
+    ("tiktok", "video", "7665075736742530317", "/free/tiktok/video",
+     {"id": "t1", "captions": [{"lang": "en"}]}),
+    ("x", "profile", "nasa", "/free/x/profile",
+     {"handle": "nasa", "posts": [{"id": "x1"}]}),
+])
+def test_social_normalize_single_object_does_not_unwrap_list_field(
+        monkeypatch, platform, action, target, endpoint, reply):
+    _fake(monkeypatch, {endpoint: reply})
+    res = i_monid.monid_social(types.SimpleNamespace(
+        platform=platform, action=action, target=target, num=None, params=None))
     assert res["results"] == [reply]
 
 

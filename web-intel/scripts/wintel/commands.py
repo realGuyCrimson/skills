@@ -19,7 +19,7 @@ from wscore.core import (DEFAULT_CHAINS, JobPending, KEY_VARS, ProviderError, Dr
 
 from wscore.registry import USAGE as CORE_USAGE
 
-from .output import info
+from .output import flush_notes, info
 from .registry import JOBS, PRO_CHAINS, PRO_PROVIDERS, USAGE
 
 CMD_MODULES = ["cmd_extract", "cmd_entities", "cmd_watch", "cmd_data", "cmd_social"]
@@ -137,6 +137,7 @@ def main(argv=None):
     try:
         a.fn(a)
     except DryRun:
+        flush_notes()
         sys.exit(0)
     except KeyboardInterrupt:
         die("interrupted", 130)

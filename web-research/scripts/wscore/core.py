@@ -80,12 +80,13 @@ DEFAULT_CHAINS = {
     "search_as_of":   ["keenable", "exa", "parallel"],
     "search_images":  ["brave", "firecrawl", "parallel"],
     "search_podcasts": ["exa"],
-    "search_law":     ["firecrawl"],
+    "search_law":     ["firecrawl", "exa"],
     "places":         ["brave", "parallel", "exa"],
     "shopping":       ["parallel"],
     "flights":        ["parallel"],
     "hotels":         ["parallel"],
     "rich":           ["brave"],
+    "price":          ["context"],
     "interact":       ["firecrawl"],
     "search_people":  ["exa", "context", "firecrawl", "parallel", "brave", "tavily", "keenable"],
     "search_company": ["exa", "parallel", "context", "tavily", "firecrawl", "brave", "keenable"],
@@ -190,12 +191,37 @@ def pause_scope(p: str, op: str) -> str:
 def is_paused(p: str, op: str):
     return paused(p) or paused(pause_scope(p, op))
 
-def mark_exhausted(scope: str, reason: str) -> str:
+def mark_exhausted(scope: str, reason: str, window_seconds: int | None = None) -> str:
     t = now_utc()
     if scope in ("tinyfish:search", "tinyfish:fetch"):
-        # TinyFish's free search/fetch allowances reset at 00:00 UTC. Agent, research and the rest draw on a wallet
-        # (no midnight reset), so they use the normal cooldown below.
-        until = (t + dt.timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+        # TinyFish Hobby (free) plan: an exhausted search/fetch allowance returns 429 even when the wallet has
+        # funds (paid search/fetch needs Builder or a FastPass). TinyFish's own pages disagree on the search
+        # window (hourly on pricing, daily in limits.md), so use the window the API reports when present,
+        # else hourly for search and daily for fetch: a short pause costs one refused call, a long one loses
+        # a day. Only the free-allowance error (or a reported window) uses that short pause; every other
+        # exhaustion keeps the previous behaviour (paused until 00:05 UTC). Wallet-billed products (agent,
+        # research, ...) use the normal cooldown below.
+        window = window_seconds
+        if isinstance(window, bool):
+            window = None
+        txt = str(reason or "").lower()
+        free_allowance = "free_allowance_exhausted" in txt or (window is not None and window > 0)
+        if free_allowance:
+            if window is None or window <= 0:
+                if "00:00" in txt or "daily" in txt:
+                    window = 86400
+                elif "hour" in txt:
+                    window = 3600
+                else:
+                    window = 3600 if scope == "tinyfish:search" else 86400
+            if window == 3600:
+                until = (t + dt.timedelta(hours=1)).replace(minute=5, second=0, microsecond=0)
+            elif window >= 86400:
+                until = (t + dt.timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+            else:
+                until = t + dt.timedelta(seconds=window, minutes=5)
+        else:
+            until = (t + dt.timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
     else:
         try:
             hours = float(cfg("WS_EXHAUSTED_COOLDOWN_HOURS", "12"))
@@ -230,9 +256,12 @@ def clear_exhausted(which: str | None) -> list:
 class ProviderError(Exception):
     """kind: nokey | exhausted | auth | forbidden | rate | http | network | timeout | empty | blocked | unsupported"""
 
-    def __init__(self, kind: str, msg: str, status: int | None = None):
+    def __init__(self, kind: str, msg: str, status: int | None = None, window_seconds: int | None = None,
+                 keyless: bool = False):
         super().__init__(msg)
         self.kind, self.msg, self.status = kind, msg, status
+        self.window_seconds = window_seconds
+        self.keyless = keyless
 
 class JobPending(Exception):
     def __init__(self, handle: str, status: str):
@@ -281,12 +310,92 @@ def _err_text(raw: str) -> str:
     walk(j)
     return (" | ".join(parts) or raw)[:300]
 
-def _status_error(status: int, msg: str) -> ProviderError:
+def _json_error_docs(raw):
+    """Every dict inside a JSON error body (bounded depth); nothing for a non-JSON string."""
+    if not raw or not isinstance(raw, str):
+        return
+    try:
+        j = json.loads(raw)
+    except Exception:
+        return
+
+    def walk(o, depth=0):
+        if depth > 4:
+            return
+        if isinstance(o, dict):
+            yield o
+            for v in o.values():
+                if isinstance(v, (dict, list)):
+                    yield from walk(v, depth + 1)
+        elif isinstance(o, list):
+            for v in o[:5]:
+                if isinstance(v, (dict, list)):
+                    yield from walk(v, depth + 1)
+
+    yield from walk(j)
+
+
+def _tinyfish_allowance_details(body: str):
+    """(free_allowance_exhausted, window_seconds) from a TinyFish 429 error body.
+
+    TinyFish's daily free allowance error on Hobby is 429 RATE_LIMIT_EXCEEDED with
+    details.reason "free_allowance_exhausted" (and details.window_seconds); the per-minute limit is a 429
+    with details.limit instead. See docs.tinyfish.ai/error-codes.md#rate_limit_exceeded."""
+    exhausted, window = False, None
+    if body and "free_allowance_exhausted" in body.lower():
+        exhausted = True
+    for d in _json_error_docs(body):
+        if (str(d.get("reason") or "").lower() == "free_allowance_exhausted"
+                or str(d.get("code") or "").upper() == "FREE_ALLOWANCE_EXHAUSTED"):
+            exhausted = True
+        window_seconds = d.get("window_seconds")
+        if (window is None and window_seconds is not None
+                and not isinstance(window_seconds, bool)):
+            try:
+                n = int(window_seconds)
+                if n > 0:
+                    window = n
+            except (TypeError, ValueError):
+                pass
+    return exhausted, window
+
+
+def _tinyfish_per_minute_limit(body: str) -> bool:
+    """True when a TinyFish 429 body carries details.limit (the per-minute rate limit)."""
+    if not body or not isinstance(body, str):
+        return False
+    for d in _json_error_docs(body):
+        details = d.get("details")
+        if isinstance(details, dict) and details.get("limit") is not None:
+            return True
+    return False
+
+
+def _tinyfish_error_shape(body: str) -> bool:
+    """True for TinyFish's 429 envelope {"error": {"code": "RATE_LIMIT_EXCEEDED", ...}} (when no provider is known)."""
+    if not body or not isinstance(body, str):
+        return False
+    try:
+        j = json.loads(body)
+    except Exception:
+        return False
+    e = j.get("error") if isinstance(j, dict) else None
+    return isinstance(e, dict) and str(e.get("code") or "").upper() == "RATE_LIMIT_EXCEEDED"
+
+
+def _status_error(status: int, msg: str, raw: str | None = None, provider: str | None = None) -> ProviderError:
     """Map an HTTP error status to a ProviderError kind (shared by http_json and the SSE reader)."""
+    body = raw
+    if body is None and isinstance(msg, str) and msg.lstrip()[:1] in "{[":
+        body = msg  # callers/tests may hand over the raw JSON body as the message
+    is_tinyfish = provider == "tinyfish" or (provider is None and _tinyfish_error_shape(body or ""))
+    tf_exhausted, tf_window = _tinyfish_allowance_details(body or "") if is_tinyfish else (False, None)
+    if is_tinyfish and isinstance(msg, str) and "free_allowance_exhausted" in msg.lower():
+        tf_exhausted = True
     if status in (402, 432, 433):  # 432/433: Tavily plan limit / pay-as-you-go limit exceeded
-        return ProviderError("exhausted", msg, status)
+        return ProviderError("exhausted", msg, status, window_seconds=tf_window)
     if status in (401, 403) and CREDIT_RE.search(msg):
-        return ProviderError("exhausted", msg, status)
+        return ProviderError("exhausted", msg, status, window_seconds=tf_window)
     if status == 401:
         return ProviderError("auth", msg, status)
     if status == 403:
@@ -294,7 +403,16 @@ def _status_error(status: int, msg: str) -> ProviderError:
     if status == 434:  # Tavily: capacity limit (flex tier under load); retry later, not out of credits
         return ProviderError("rate", f"capacity limit (434): {msg}", status)
     if status == 429:
-        return ProviderError("exhausted" if CREDIT_429_RE.search(msg) else "rate", msg, status)
+        # TinyFish on the free Hobby plan returns 429 when the hourly/daily free allowance is used up, even
+        # if the wallet has funds; details.reason is "free_allowance_exhausted". A per-minute TinyFish 429
+        # carries details.limit instead and stays a rate limit.
+        if is_tinyfish and tf_exhausted:
+            return ProviderError("exhausted", msg, status, window_seconds=tf_window)
+        if is_tinyfish and _tinyfish_per_minute_limit(body or ""):
+            return ProviderError("rate", msg, status)
+        if CREDIT_429_RE.search(msg):
+            return ProviderError("exhausted", msg, status, window_seconds=tf_window)
+        return ProviderError("rate", msg, status)
     return ProviderError("http", f"HTTP {status}: {msg}", status)
 
 def dry_run() -> bool:
@@ -311,7 +429,8 @@ def _dry_run_exit(method: str, url: str, headers: dict, body) -> None:
     raise DryRun()
 
 
-def http_json(method: str, url: str, *, headers=None, body=None, params=None, timeout: float = 60):
+def http_json(method: str, url: str, *, headers=None, body=None, params=None, timeout: float = 60,
+              provider: str | None = None):
     if params:
         clean = {k: v for k, v in params.items() if v is not None and v != "" and v != []}
         url = f"{url}{'&' if '?' in url else '?'}{urllib.parse.urlencode(clean, doseq=True)}"
@@ -354,7 +473,7 @@ def http_json(method: str, url: str, *, headers=None, body=None, params=None, ti
                 return {"_text": text}
 
         msg = _err_text(text) or f"HTTP {status}"
-        err = _status_error(status, msg)
+        err = _status_error(status, msg, text, provider=provider)
         if err.kind == "rate" and not retried:
             retried = True
             try:
@@ -383,7 +502,7 @@ def sse_json(url: str, *, headers: dict, body: dict, timeout: float):
             raw = e.read().decode("utf-8", errors="replace")
         except Exception:
             raw = ""
-        raise _status_error(e.code, _err_text(raw) or f"HTTP {e.code}")
+        raise _status_error(e.code, _err_text(raw) or f"HTTP {e.code}", raw)
     except (socket.timeout, TimeoutError):
         raise ProviderError("timeout", f"no response within {timeout:.0f}s")
     except urllib.error.URLError as e:
@@ -427,7 +546,7 @@ def api(p: str, method: str, url: str, **kw):
         auth = {"X-Subscription-Token": key}
     else:
         auth = {"X-API-Key": key}
-    return http_json(method, url, headers={**auth, **(extra or {})}, **kw)
+    return http_json(method, url, headers={**auth, **(extra or {})}, provider=p, **kw)
 
 REL_RE = re.compile(r"^\s*(\d+)\s*([hdwmy])\s*$", re.I)
 
@@ -620,8 +739,8 @@ def run_chain(op: str, order: list, adapters: dict, call):
             raise
         except ProviderError as e:
             msg = e.msg
-            if e.kind == "exhausted" and p != "keenable" and not using_keyless:
-                until = mark_exhausted(pause_scope(p, op), e.msg)
+            if e.kind == "exhausted" and p != "keenable" and not using_keyless and not getattr(e, "keyless", False):
+                until = mark_exhausted(pause_scope(p, op), e.msg, getattr(e, "window_seconds", None))
                 msg = f"out of credits ({e.msg[:120]}); paused until {until}"
             attempts.append((p, e.kind, msg))
         except Exception as e:  # unexpected response shape etc.

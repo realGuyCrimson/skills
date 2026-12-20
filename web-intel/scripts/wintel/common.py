@@ -34,11 +34,12 @@ def deferred_common(common):
     return p
 
 
-def run_op(op: str, a, call, *, label: str = "", adapters: dict | None = None):
+def run_op(op: str, a, call, *, label: str = "", adapters: dict | None = None, order: list | None = None):
     """Run `op` through its chain (WS_CHAIN_<OP> and -p/--only apply). `call(provider, fn)` invokes the adapter.
     Returns (provider, result, attempts, seconds). All providers failed -> exit 2; a job still running -> exit 3."""
     adapters = adapters if adapters is not None else OPS.get(op, {})
-    order = build_order(op, getattr(a, "provider", None), getattr(a, "only", False))
+    if order is None:
+        order = build_order(op, getattr(a, "provider", None), getattr(a, "only", False))
     try:
         return run_chain(op, order, adapters, call)
     except AllFailed as e:

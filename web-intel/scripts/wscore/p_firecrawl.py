@@ -151,31 +151,80 @@ def firecrawl_search(a):
         body["enterprise"] = [ent]
         if ent == "zdr":
             NOTES.append("firecrawl: enterprise [\"zdr\"] needs ZDR search enabled for the team (403 otherwise)")
+    lane = getattr(a, "lane", None)
+    if lane and str(lane).strip().lower() != "instant":
+        NOTES.append(f"firecrawl: search lane {lane!r} is not offered (ultra can bill up to 20 credits); "
+                     "using the default instant lane")
     r = api("firecrawl", "POST", f"{FC}/search", body=body, timeout=a.timeout or (120 if a.content == "text" else 45))
     d = r.get("data") or {}
     if isinstance(d, list):
-        items = d
-    elif a.type == "news":
-        items = (d.get("news") or []) + (d.get("web") or [])
+        items = [(x, True) for x in d]
+    elif isinstance(d, dict) and a.type == "news":
+        items = ([(x, False) for x in (d.get("news") or [])]
+                 + [(x, True) for x in (d.get("web") or [])])
+    elif isinstance(d, dict):
+        items = [(x, True) for x in (d.get("web") or [])]
     else:
-        items = d.get("web") or []
+        items = []
     results = []
-    for x in items:
-        meta = x.get("metadata") or {}
-        url = x.get("url") or meta.get("sourceURL") or meta.get("url")
-        if not url:
+    seen_urls = set()
+    for x, from_web in items:
+        if not isinstance(x, dict):
             continue
+        meta = x.get("metadata") if isinstance(x.get("metadata"), dict) else {}
+        url = x.get("url") or meta.get("sourceURL") or meta.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        seen_urls.add(norm_url(url))
         body_text = x.get("markdown") if a.content == "text" else None
-        results.append({"title": x.get("title") or meta.get("title") or "", "url": url,
-                        "date": x.get("date") or meta.get("publishedTime") or "",
-                        "snippet": body_text or snip(x.get("highlights"), x.get("description"), x.get("snippet"))})
+        if body_text is not None and not isinstance(body_text, str):
+            body_text = str(body_text)
+        title = x.get("title") or meta.get("title") or ""
+        if not isinstance(title, str):
+            title = str(title)
+        date = x.get("date") or meta.get("publishedTime") or ""
+        if not isinstance(date, str):
+            date = str(date)
+        row = {"title": title, "url": url, "date": date,
+               "snippet": body_text or snip(x.get("highlights"), x.get("description"), x.get("snippet"))}
+        if from_web:
+            row["_web_row"] = True
+        results.append(row)
     results = _cap(results, a.num)
+    web_count = sum(1 for row in results if row.pop("_web_row", False))
+    extras = d.get("additionalResults") if isinstance(d, dict) else None
+    if isinstance(extras, list):
+        added = 0
+        for x in extras:
+            if added >= 5:
+                break
+            if not isinstance(x, dict):
+                continue
+            url = x.get("url")
+            if not isinstance(url, str) or not url:
+                continue
+            key = norm_url(url)
+            if key in seen_urls:
+                continue
+            seen_urls.add(key)
+            title = x.get("title")
+            title = "" if title is None else (title if isinstance(title, str) else str(title))
+            summary = x.get("summary")
+            summary = "" if summary is None else (summary if isinstance(summary, str) else str(summary))
+            date = x.get("asOf")
+            date = "" if date is None else (date if isinstance(date, str) else str(date))
+            raw_kind = x.get("type")
+            kind = raw_kind if isinstance(raw_kind, str) and raw_kind else (
+                "untyped" if raw_kind in (None, "") else str(raw_kind))
+            results.append({"title": title, "url": url, "date": date,
+                            "snippet": summary, "extra": f"structured {kind} record"})
+            added += 1
     if not results:
         raise ProviderError("empty", "0 results")
     _fc_cost_note(a.num, 10 if ent == "zdr" else 2, "search ZDR" if ent == "zdr" else "search")
     if a.content == "text":
-        NOTES.append(f"firecrawl: --content text scrapes each result, adding {len(results)} "
-                     f"credit{'s' if len(results) != 1 else ''}")
+        NOTES.append(f"firecrawl: --content text scrapes each result, adding {web_count} "
+                     f"credit{'s' if web_count != 1 else ''}")
     mode = "+".join(body.get("sources", ["web"])) + (" zdr" if ent else "") + (f" {tbs}" if tbs else "")
     return {"results": results, "mode": mode}
 
@@ -210,9 +259,16 @@ def firecrawl_search_images(a):
 
 def firecrawl_search_law(a):
     """Government & Legal Index (B32): free US statutes, regulations and court opinions."""
+    jur = None
+    raw_jur = getattr(a, "jurisdiction", None)
+    if raw_jur is not None and str(raw_jur).strip():
+        jur = str(raw_jur).strip().lower()
+        if not re.fullmatch(r"us(?:-[a-z]{2})?", jur):
+            raise ProviderError("unsupported", f"firecrawl: the Government Index covers US jurisdictions only "
+                                               f"(jurisdiction {raw_jur!r} is not US or US-<2 letters>)")
     body = {"query": a.query, "k": max(1, min(100, a.num)), "sources": ["gov"]}
-    if getattr(a, "jurisdiction", None):
-        body["jurisdiction"] = str(a.jurisdiction).lower()
+    if jur:
+        body["jurisdiction"] = jur
     if getattr(a, "court", None):
         body["court"] = str(a.court).lower()
     r = api("firecrawl", "POST", f"{FC}/search/gov", body=body, timeout=a.timeout or 60)

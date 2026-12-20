@@ -8,11 +8,11 @@ from wintel.commands import main
 from wscore.core import ProviderError
 
 SOCIAL_ACTIONS = {
-    "youtube": ["search", "video", "channel", "comments", "transcript"],
-    "reddit": ["subreddit", "post", "comments", "user"],
-    "tiktok": ["search", "profile", "video", "videos", "transcript"],
+    "youtube": ["search", "video", "channel", "profile", "comments", "transcript"],
+    "reddit": ["search", "subreddit", "post", "comments", "user"],
+    "tiktok": ["search", "profile", "video", "videos", "comments", "transcript"],
     "x": ["search", "profile", "replies", "followers"],
-    "instagram": ["posts", "reels"],
+    "instagram": ["profile", "posts", "reels", "comments"],
 }
 
 

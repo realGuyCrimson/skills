@@ -141,7 +141,7 @@ def test_monitor_list(fake_http):
     fake_http.add("GET", "api.exa.ai/monitors", {"data": [
         {"id": "m1", "status": "active", "search": {"query": "x"}, "trigger": {"period": "1h"}}]})
     res = i_exa.exa_monitor("list", make_args(num=25))
-    assert fake_http.calls[0]["params"] == {"limit": 25, "cursor": None, "name": None}
+    assert fake_http.calls[0]["params"] == {"type": "all", "limit": 25, "cursor": None, "name": None}
     assert res[0]["schedule"] == "1h"
 
 
@@ -164,6 +164,128 @@ def test_monitor_create_reads_the_max_results_flag(fake_http):
                                                  "search": {"query": "x"}, "trigger": None})
     i_exa.exa_monitor("create", make_args(target="x", max_results=3, num=8))
     assert fake_http.calls[0]["body"]["search"]["numResults"] == 3
+
+
+def test_monitor_create_url_body_and_parse(fake_http):
+    schema = {"type": "object", "properties": {"price": {"type": "number"}}, "required": ["price"]}
+    fake_http.add("POST", "api.exa.ai/monitors", {
+        "id": "u1", "type": "url", "name": "Prices", "status": "active",
+        "urls": ["https://shop.example.com/ipad", "https://shop.example.com/pencil"],
+        "instructions": "Report price changes",
+        "trigger": {"type": "interval", "period": "6h"}, "outputSchema": schema, "metadata": None,
+        "webhook": {"url": "https://hooks.acme.io/exa", "events": ["monitor.run.completed"]},
+        "nextRunAt": None, "createdAt": "2026-12-14T10:00:00.000Z",
+        "updatedAt": "2026-12-14T10:00:00.000Z", "webhookSecret": "whsec_u1"})
+    a = make_args(target="https://shop.example.com/ipad https://shop.example.com/pencil",
+                  schedule="every 6 hours", goal="Report price changes", name="Prices",
+                  webhook="https://hooks.acme.io/exa", schema=schema)
+    res = i_exa.exa_monitor("create", a)
+    assert fake_http.calls[0]["url"] == "https://api.exa.ai/monitors"
+    assert fake_http.calls[0]["body"] == {
+        "type": "url",
+        "urls": ["https://shop.example.com/ipad", "https://shop.example.com/pencil"],
+        "name": "Prices",
+        "instructions": "Report price changes",
+        "trigger": {"type": "interval", "period": "6h"},
+        "webhook": {"url": "https://hooks.acme.io/exa", "events": ["monitor.run.completed"]},
+        "outputSchema": schema}
+    assert res["id"] == "u1" and res["type"] == "url" and res["status"] == "active"
+    assert res["target"] == ["https://shop.example.com/ipad", "https://shop.example.com/pencil"]
+    assert res["schedule"] == "6h" and res["webhook_secret"] == "whsec_u1"
+    assert any("baseline" in n for n in core.NOTES)
+
+
+def test_monitor_create_url_requires_webhook(fake_http):
+    with pytest.raises(core.ProviderError) as e:
+        i_exa.exa_monitor("create", make_args(target="https://shop.example.com/ipad", schedule="hourly"))
+    assert e.value.kind == "unsupported"
+    assert "--webhook" in e.value.msg
+    assert fake_http.calls == []
+
+
+def test_monitor_create_url_validation_errors(fake_http):
+    for target in ("https://a.com and some words", "https://a.com/" + "x" * 2050,
+                   " ".join(f"https://ex.com/{i}" for i in range(101))):
+        with pytest.raises(core.ProviderError) as e:
+            i_exa.exa_monitor("create", make_args(target=target, webhook="https://hooks.acme.io/exa"))
+        assert e.value.kind == "unsupported"
+    assert fake_http.calls == []
+
+
+def test_monitor_create_url_dedupes_and_truncates_goal(fake_http):
+    fake_http.add("POST", "api.exa.ai/monitors", {"id": "u2", "type": "url", "status": "active",
+                                                 "urls": ["https://a.com"], "trigger": None})
+    a = make_args(target="https://a.com https://a.com", goal="g" * 4100,
+                  webhook="https://hooks.acme.io/exa")
+    res = i_exa.exa_monitor("create", a)
+    body = fake_http.calls[0]["body"]
+    assert body["urls"] == ["https://a.com"]
+    assert len(body["instructions"]) == 4096
+    assert "trigger" not in body and body["name"] == "https://a.com"
+    assert res["target"] == ["https://a.com"] and res["schedule"] == "manual"
+    assert any("duplicate" in n for n in core.NOTES)
+    assert any("truncated" in n for n in core.NOTES)
+
+
+def test_monitor_list_shows_both_types(fake_http):
+    fake_http.add("GET", "api.exa.ai/monitors", {"data": [
+        {"id": "s1", "type": "search", "status": "active", "name": "Topic",
+         "search": {"query": "battery recycling"}, "trigger": {"period": "1d"}},
+        {"id": "u1", "type": "url", "status": "paused", "name": "Prices",
+         "urls": ["https://a.com", "https://b.com"], "trigger": {"period": "6h"}}]})
+    res = i_exa.exa_monitor("list", make_args(limit=10))
+    assert fake_http.calls[0]["params"]["type"] == "all"
+    assert res[0]["type"] == "search" and res[0]["target"] == "battery recycling"
+    assert res[1]["type"] == "url" and res[1]["target"] == ["https://a.com", "https://b.com"]
+    assert res[1]["schedule"] == "6h" and res[1]["status"] == "paused"
+
+
+def test_monitor_get_delete_and_run_url_monitor(fake_http):
+    monitor = {"id": "u1", "type": "url", "status": "active",
+               "url": "https://a.com", "urls": ["https://a.com"],
+               "trigger": {"period": "6h"}, "name": "Prices"}
+    fake_http.add("GET", "api.exa.ai/monitors/u1", monitor)
+    got = i_exa.exa_monitor("get", make_args(id="u1"))
+    assert got["id"] == "u1" and got["type"] == "url" and got["target"] == ["https://a.com"]
+    fake_http.add("POST", "api.exa.ai/monitors/u1/trigger", {"triggered": True})
+    assert i_exa.exa_monitor("run", make_args(id="u1"))["status"] == "triggered"
+    fake_http.add("DELETE", "api.exa.ai/monitors/u1", monitor)
+    deleted = i_exa.exa_monitor("delete", make_args(id="u1"))
+    assert deleted["id"] == "u1" and deleted["type"] == "url" and deleted["target"] == ["https://a.com"]
+
+
+def test_monitor_url_events_report_haschange_diff_and_paginate(fake_http):
+    now = core.now_utc().isoformat()
+    fake_http.add("GET", "api.exa.ai/monitors/u1/runs/run1", {
+        "id": "run1", "type": "url", "status": "completed",
+        "output": {"results": [
+            {"url": "https://c.com", "statusCode": None, "fetchedAt": now, "previousFetchedAt": now,
+             "hasChange": True, "content": {"price": 9}, "diff": "@@ -1 +1 @@\n-$10\n+$9"}],
+            "hasMore": False, "nextCursor": None}})
+    fake_http.add("GET", "api.exa.ai/monitors/u1/runs", {"data": [
+        {"id": "run1", "monitorId": "u1", "type": "url", "status": "completed",
+         "createdAt": now, "completedAt": now, "output": {"results": [
+             {"url": "https://a.com", "statusCode": None, "fetchedAt": now, "previousFetchedAt": now,
+              "hasChange": True, "content": "Price dropped", "diff": "@@ -1 +1 @@\n-$10\n+$9"},
+             {"url": "https://b.com", "statusCode": None, "fetchedAt": None, "previousFetchedAt": now,
+              "hasChange": False, "error": {"tag": "CRAWL_TIMEOUT"}}],
+             "hasMore": True, "nextCursor": "c1"}}]})
+    res = i_exa.exa_monitor("events", make_args(id="u1", limit=5))
+    assert fake_http.calls[0]["url"] == "https://api.exa.ai/monitors/u1/runs"
+    assert fake_http.calls[1]["url"] == "https://api.exa.ai/monitors/u1/runs/run1"
+    assert fake_http.calls[1]["params"] == {"cursor": "c1", "limit": 100}
+    ev = res["events"][0]
+    assert ev["type"] == "url" and ev["id"] == "run1" and ev["has_more"] is False
+    assert ev["next_cursor"] is None
+    by_url = {x["url"]: x for x in ev["results"]}
+    assert by_url["https://a.com"]["hasChange"] is True
+    assert by_url["https://a.com"]["diff"].startswith("@@ -1 +1 @@")
+    assert by_url["https://a.com"]["content"] == "Price dropped"
+    assert by_url["https://b.com"]["hasChange"] is False
+    assert by_url["https://b.com"]["error"] == {"tag": "CRAWL_TIMEOUT"}
+    assert "diff" not in by_url["https://b.com"]
+    assert by_url["https://c.com"]["content"] == {"price": 9}
+    assert by_url["https://c.com"]["hasChange"] is True
 
 
 def test_monitor_ids_return_unquoted_and_paths_quoted(fake_http):
@@ -191,6 +313,71 @@ def test_monitor_webhook_must_be_public_https():
     with pytest.raises(core.ProviderError) as e:
         i_exa.exa_monitor("create", make_args(target="x", webhook="http://localhost:8080/hook"))
     assert e.value.kind == "unsupported"
+
+
+def test_monitor_brief_tolerates_non_list_urls(fake_http):
+    fake_http.add("GET", "api.exa.ai/monitors/u1", {
+        "id": "u1", "type": "url", "status": "active", "urls": "https://a.com"})
+    got = i_exa.exa_monitor("get", make_args(id="u1"))
+    assert got["target"] == ["https://a.com"]
+
+    fake_http.add("GET", "api.exa.ai/monitors/u2", {
+        "id": "u2", "type": "url", "status": "active", "urls": 123, "url": "https://b.com"})
+    got = i_exa.exa_monitor("get", make_args(id="u2"))
+    assert got["target"] == ["https://b.com"]
+
+    fake_http.add("GET", "api.exa.ai/monitors/u3", {
+        "id": "u3", "type": "url", "status": "active", "urls": 123})
+    got = i_exa.exa_monitor("get", make_args(id="u3"))
+    assert got["target"] == []
+
+
+def test_monitor_events_tolerates_non_dict_output(fake_http):
+    now = core.now_utc().isoformat()
+    fake_http.add("GET", "api.exa.ai/monitors/u1/runs", {"data": [
+        {"id": "run1", "type": "url", "status": "completed", "createdAt": now, "output": "not-a-dict"},
+        {"id": "run2", "type": "search", "status": "completed", "createdAt": now, "output": ["not", "a", "dict"]}]})
+    res = i_exa.exa_monitor("events", make_args(id="u1"))
+    assert res["events"][0]["results"] == [] and res["events"][0]["has_more"] is False
+    assert res["events"][1]["results"] == []
+
+
+def test_monitor_events_tolerates_non_dict_output_while_paginating(fake_http):
+    now = core.now_utc().isoformat()
+    fake_http.add("GET", "api.exa.ai/monitors/u1/runs/run1", {
+        "id": "run1", "type": "url", "status": "completed", "output": "not-a-dict"})
+    fake_http.add("GET", "api.exa.ai/monitors/u1/runs", {"data": [
+        {"id": "run1", "type": "url", "status": "completed", "createdAt": now,
+         "output": {"results": [], "hasMore": True, "nextCursor": "c1"}}]})
+    res = i_exa.exa_monitor("events", make_args(id="u1"))
+    assert res["events"][0]["results"] == []
+    assert res["events"][0]["has_more"] is False
+
+
+def test_monitor_urlsplit_value_error_is_unsupported(fake_http):
+    with pytest.raises(core.ProviderError) as e:
+        i_exa.exa_monitor("create", make_args(target="https://[::1", webhook="https://hooks.acme.io/exa"))
+    assert e.value.kind == "unsupported"
+    with pytest.raises(core.ProviderError) as e:
+        i_exa.exa_monitor("create", make_args(target="x", webhook="https://[::1"))
+    assert e.value.kind == "unsupported"
+    assert fake_http.calls == []
+
+
+def test_monitor_url_events_stop_on_repeated_cursor(fake_http):
+    now = core.now_utc().isoformat()
+    fake_http.add("GET", "api.exa.ai/monitors/u1/runs/run1", {
+        "id": "run1", "type": "url", "status": "completed",
+        "output": {"results": [{"url": "https://b.com", "hasChange": False}],
+                   "hasMore": True, "nextCursor": "c1"}})
+    fake_http.add("GET", "api.exa.ai/monitors/u1/runs", {"data": [
+        {"id": "run1", "type": "url", "status": "completed", "createdAt": now,
+         "output": {"results": [], "hasMore": True, "nextCursor": "c1"}}]})
+    res = i_exa.exa_monitor("events", make_args(id="u1"))
+    ev = res["events"][0]
+    assert len(fake_http.calls) == 2
+    assert [x["url"] for x in ev["results"]] == ["https://b.com"]
+    assert ev["has_more"] is False and ev["next_cursor"] is None
 
 
 def test_enrich_one_row(fake_http):

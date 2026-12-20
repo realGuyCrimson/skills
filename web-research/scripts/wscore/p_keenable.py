@@ -156,9 +156,11 @@ def keenable_search(a):
             "mode": "realtime" if a.fast else "pro",
             "snippet_max_length": {"text": 4000, "none": 180}.get(a.content, 700)}
     if a.include:
-        body["site"] = a.include[0]
-        if len(a.include) > 1:
-            NOTES.append(f"keenable takes one site filter; used {a.include[0]}")
+        if len(a.include) == 1:
+            body["site"] = a.include[0]
+        else:
+            ops = " OR ".join(f"site:{d}" for d in a.include)
+            body["query"] = f"{a.query} {ops}"
     exclude = _exclude_domains(getattr(a, "exclude", None) or ())
     if exclude:
         body["exclude_domains"] = exclude

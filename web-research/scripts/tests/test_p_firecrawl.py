@@ -24,6 +24,48 @@ def test_search_content_none_opt_out_of_highlights(fake_http):
     assert any("2 credits" in n for n in core.NOTES)
 
 
+def test_search_appends_structured_additional_results(fake_http):
+    core.NOTES.clear()
+    extras = [
+        {"type": "people", "title": "No URL Corp", "summary": "skipped without a URL"},
+        {"type": "company", "url": "https://example.com", "title": "Example Corp",
+         "summary": "Software company founded in 2018.", "asOf": "2026-01-15",
+         "data": {"name": "Example Corp", "industry": "Software"}},
+        {"type": "stock", "url": "https://stock.example/nvda", "summary": "NVIDIA quote"},
+        {"type": "jobs", "url": "https://jobs.example/1", "title": "Job 1"},
+        {"type": "paper", "url": "https://paper.example/1", "title": "Paper 1"},
+        {"type": "person", "url": "https://person.example/1", "title": "Person 1"},
+        {"type": "vertical", "url": "https://vertical.example/1", "title": "Beyond the cap"},
+    ]
+    fake_http.add("POST", "api.firecrawl.dev/v2/search", {
+        "success": True, "lane": "instant",
+        "data": {"web": [
+            {"url": "https://a.com/x", "title": "A", "description": "desc", "position": 1},
+            {"url": "https://b.com/y", "title": "B", "description": "desc", "position": 2},
+        ], "additionalResults": extras}})
+    res = p_firecrawl.firecrawl_search(make_args(query="x", num=2, content="none"))
+    body = fake_http.calls[0]["body"]
+    assert "lane" not in body
+    assert len(res["results"]) == 7
+    assert [r["url"] for r in res["results"][:2]] == ["https://a.com/x", "https://b.com/y"]
+    first = res["results"][2]
+    assert first == {"title": "Example Corp", "url": "https://example.com", "date": "2026-01-15",
+                     "snippet": "Software company founded in 2018.",
+                     "extra": "structured company record"}
+    assert [r["url"] for r in res["results"][2:]] == [
+        "https://example.com", "https://stock.example/nvda", "https://jobs.example/1",
+        "https://paper.example/1", "https://person.example/1"]
+    assert res["results"][3]["extra"] == "structured stock record"
+
+
+def test_search_never_sends_ultra_lane(fake_http):
+    core.NOTES.clear()
+    fake_http.add("POST", "api.firecrawl.dev/v2/search", _web(1))
+    p_firecrawl.firecrawl_search(make_args(query="x", num=3, content="none", lane="ultra"))
+    assert "lane" not in fake_http.calls[0]["body"]
+    assert any("ultra" in n and "20 credits" in n for n in core.NOTES)
+
+
 def test_search_news_asks_one_source_only(fake_http):
     fake_http.add("POST", "api.firecrawl.dev/v2/search",
                   {"success": True, "data": {"news": [{"url": "https://n.com/1", "title": "N",
@@ -144,6 +186,31 @@ def test_search_law_gov_endpoint_and_filters(fake_http):
     assert res["results"][0]["extra"] == "us · scotus · federal-supreme"
     assert res["mode"].startswith("gov-index")
     assert any("free" in n for n in core.NOTES)
+
+
+@pytest.mark.parametrize("jurisdiction", ["uk", "eu", "ca", "gb-sct", "usa", "us-abc", "us-a", "us-c1", "us-", "us_ny"])
+def test_search_law_refuses_non_us_jurisdiction(fake_http, jurisdiction):
+    with pytest.raises(core.ProviderError) as err:
+        p_firecrawl.firecrawl_search_law(make_args(query="privacy", num=3, jurisdiction=jurisdiction))
+    assert err.value.kind == "unsupported"
+    assert fake_http.calls == []
+
+
+def test_search_law_refuses_us_jurisdiction_longer_than_2_letters(fake_http):
+    with pytest.raises(core.ProviderError) as err:
+        p_firecrawl.firecrawl_search_law(make_args(query="privacy", num=3, jurisdiction="us-cal"))
+    assert err.value.kind == "unsupported"
+    assert fake_http.calls == []
+
+
+def test_search_law_accepts_us_and_us_state_jurisdictions(fake_http):
+    fake_http.add("POST", "api.firecrawl.dev/v2/search/gov",
+                  {"success": True, "data": {"gov": [{"url": "https://law.example/1", "title": "Law",
+                                                      "description": "text", "position": 1}]}})
+    p_firecrawl.firecrawl_search_law(make_args(query="x", num=2, jurisdiction="US"))
+    p_firecrawl.firecrawl_search_law(make_args(query="x", num=2, jurisdiction="US-CA"))
+    assert fake_http.calls[0]["body"]["jurisdiction"] == "us"
+    assert fake_http.calls[1]["body"]["jurisdiction"] == "us-ca"
 
 
 def test_search_images_shape(fake_http):
@@ -281,3 +348,57 @@ def test_usage_returns_empty_when_unavailable(fake_http):
 def test_caps_names_and_keyless():
     assert set(p_firecrawl.CAPS) >= {"search", "search_images", "search_law", "fetch", "interact"}
     assert p_firecrawl.KEYLESS == {}
+
+
+def test_search_skips_additional_results_duplicating_web_or_earlier_extras(fake_http):
+    fake_http.add("POST", "api.firecrawl.dev/v2/search", {
+        "success": True, "data": {
+            "web": [{"url": "https://a.com/x", "title": "A", "description": "desc", "position": 1}],
+            "additionalResults": [
+                {"type": "company", "url": "https://a.com/x/", "title": "dup web"},
+                {"type": "company", "url": "https://b.com", "title": "B"},
+                {"type": "company", "url": "https://b.com/", "title": "dup extra"},
+                {"type": "company", "url": "https://c.com", "title": "C"},
+            ],
+        },
+    })
+    res = p_firecrawl.firecrawl_search(make_args(query="x", num=5, content="none"))
+    assert [r["url"] for r in res["results"]] == ["https://a.com/x", "https://b.com", "https://c.com"]
+
+
+def test_search_additional_results_coerce_or_skip_non_string_fields(fake_http):
+    fake_http.add("POST", "api.firecrawl.dev/v2/search", {
+        "success": True, "data": {
+            "web": [{"url": "https://a.com/x", "title": "A", "description": "desc", "position": 1}],
+            "additionalResults": [
+                {"type": 123, "url": "https://b.com", "title": ["B"], "summary": {"nested": 1}},
+                {"type": "company", "url": 42, "title": "non-string URL"},
+                {"type": None, "url": "https://c.com", "title": None, "summary": None},
+            ],
+        },
+    })
+    res = p_firecrawl.firecrawl_search(make_args(query="x", num=5, content="none"))
+    urls = [r["url"] for r in res["results"]]
+    assert urls == ["https://a.com/x", "https://b.com", "https://c.com"]
+    for r in res["results"]:
+        assert isinstance(r["title"], str) and isinstance(r["snippet"], str) and isinstance(r["url"], str)
+        for v in r.values():
+            if v is not None:
+                assert not isinstance(v, (dict, list))
+
+
+def test_search_text_scrape_note_counts_only_data_web_rows(fake_http):
+    core.NOTES.clear()
+    fake_http.add("POST", "api.firecrawl.dev/v2/search", {
+        "success": True, "data": {
+            "web": [{"url": "https://a.com/x", "markdown": "# full text"}],
+            "additionalResults": [
+                {"type": "company", "url": "https://b.com", "title": "B", "summary": "b"},
+                {"type": "company", "url": "https://c.com", "title": "C", "summary": "c"},
+            ],
+        },
+    })
+    res = p_firecrawl.firecrawl_search(make_args(query="x", num=5, content="text"))
+    assert len(res["results"]) == 3
+    note = next(n for n in core.NOTES if "scrapes each result" in n)
+    assert "adding 1 credit" in note

@@ -4,9 +4,17 @@ Products: TinySearch (api.search.tinyfish.ai), TinyFetch (api.fetch.tinyfish.ai)
 (agent.tinyfish.ai). CAPS maps an op name to its adapter; registry.py builds the per-op tables from it.
 See reference/ARCHITECTURE.md.
 
-Billing: Search and Fetch have a free daily allowance that resets at 00:00 UTC; TinyAgent ($0.016/step) and
-TinyResearch ($2 deep / $3 max per completed run) draw on the wallet and are NOT reset at midnight. core.py already
-applies the midnight pause only to `tinyfish:search` / `tinyfish:fetch`; wallet products use the normal cooldown.
+Billing (docs.tinyfish.ai/account-billing/limits.md and wallet.md):
+- Hobby (free; every account starts here): TinyFetch is free up to 1,000 URLs/day (150/min). For TinySearch
+  (30/min) the pricing page says 500 requests/hour while limits.md and the error example say a daily allowance
+  resetting at 00:00 UTC, so core.py follows the window_seconds in the error. Free searches/fetches never draw
+  on the wallet. Once an allowance is used up, Hobby returns 429 even when the wallet has funds
+  (details.reason "free_allowance_exhausted"); paid search/fetch needs Builder ($0.005/search, $0.001/URL)
+  or a FastPass.
+- TinyAgent ($0.016/step), TinyResearch ($2 deep / $3 max per completed run) and the other products are billed
+  to the wallet on every plan and are NOT reset at midnight. core.py pauses `tinyfish:search` / `tinyfish:fetch`
+  for the reported window (without one: an hour for search, until 00:00 UTC for fetch); wallet products use
+  the normal cooldown.
 """
 
 

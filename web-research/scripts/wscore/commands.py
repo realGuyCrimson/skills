@@ -16,6 +16,48 @@ def search_op(t: str) -> str:
     return "search" if t == "web" else f"search_{t}"
 
 
+def parse_country_codes(value) -> list:
+    """Comma list of 2-letter country codes -> lowercased, de-duplicated list. Raises ValueError on a bad code."""
+    parts = [str(x) for x in value] if isinstance(value, (list, tuple)) else str(value).split(",")
+    codes = []
+    for part in parts:
+        code = part.strip().lower()
+        if not code:
+            continue
+        if not re.fullmatch(r"[a-z]{2}", code):
+            raise ValueError(f"countries: {part.strip()!r} is not a 2-letter country code (e.g. us,gb,in)")
+        if code not in codes:
+            codes.append(code)
+    if not codes:
+        raise ValueError("countries: give at least one 2-letter code (e.g. us,gb,in)")
+    return codes
+
+
+def _countries_arg(s):
+    try:
+        return parse_country_codes(s)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
+
+
+def _normalize_countries(v):
+    if v in (None, "", []):
+        return None
+    return parse_country_codes(v)
+
+
+class _FindTargetAction(argparse.Action):
+    """`find` positional: the URL for kind `price` (a.url), query words for the other kinds (a.query)."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, "kind", None) == "price":
+            if len(values) != 1:
+                parser.error("find price takes a single URL")
+            namespace.url = values[0]
+        else:
+            namespace.query = values
+
+
 def as_of_order(a) -> list:
     """--as-of runs on the search_as_of chain only (each provider there honours a.as_of)."""
     chain = chain_for("search_as_of")
@@ -25,6 +67,26 @@ def as_of_order(a) -> list:
     if dropped:
         NOTES.append(f"--as-of runs on {', '.join(chain)} only; dropped {', '.join(dropped)}")
     return order or list(chain)
+
+
+def _search_privacy_order(op: str, order: list, a) -> list:
+    """--zdr / --anon are Firecrawl search options: restrict to it, or die before any provider sees the query."""
+    flags = [f for f in ("zdr", "anon") if getattr(a, f, False)]
+    if not flags:
+        return order
+    label = "/".join("--" + f for f in flags)
+    # Firecrawl's developer (-t code) and paper indexes take no privacy option either.
+    if op in ("search_images", "search_law", "search_code") or getattr(a, "papers_index", False):
+        die(f"search {label} is not supported for this search type; no request was sent")
+    if "firecrawl" not in order:
+        die(f"search {label} is honoured only by firecrawl, which is not in the requested providers "
+            f"({', '.join(order) or 'none'}); no request was sent")
+    reason = unavailable_reason("firecrawl", op)
+    if reason:
+        die(f"search {label} is honoured only by firecrawl, which is unavailable ({reason[1]}); no request was sent")
+    if order != ["firecrawl"]:
+        NOTES.append(f"search: {label} is honoured only by firecrawl; other providers were skipped")
+    return ["firecrawl"]
 
 
 def cmd_search(a):
@@ -47,6 +109,7 @@ def cmd_search(a):
     else:
         order = build_order(op, a.provider, a.only)
         adapters = SEARCH if (op == "search" or a.type in TYPED_SEARCH) else OPS.get(op) or {}
+    order = _search_privacy_order(op, order, a)
 
     if a.multi:
         return multi_search(a, op, order, adapters)
@@ -83,7 +146,7 @@ def multi_search(a, op, order, adapters=None):
             except ProviderError as e:
                 msg = e.msg
                 if e.kind == "exhausted" and p != "keenable":
-                    msg = f"out of credits; paused until {mark_exhausted(pause_scope(p, op), e.msg)}"
+                    msg = f"out of credits; paused until {mark_exhausted(pause_scope(p, op), e.msg, getattr(e, 'window_seconds', None))}"
                 attempts.append((p, e.kind, msg))
             except Exception as e:
                 attempts.append((p, "error", f"{type(e).__name__}: {e}"))
@@ -110,6 +173,34 @@ def multi_search(a, op, order, adapters=None):
 
 
 FETCH_MANY = {"keenable": "keenable_fetch_many", "tinyfish": "tinyfish_fetch_many"}
+
+# fetch adapters that actually send a.zdr / a.redact_pii to their provider (only Firecrawl scrape does).
+FETCH_PRIVACY_FLAGS = {"firecrawl": frozenset(("zdr", "redact_pii"))}
+
+
+def _fetch_privacy_order(order: list, a) -> list:
+    """Restrict fetch to adapters that honour every privacy flag set; never fall back or go keyless."""
+    flags = [f for f in ("zdr", "redact_pii") if getattr(a, f, False)]
+    if not flags:
+        return order
+    label = "/".join("--" + f.replace("_", "-") for f in flags)
+    eligible = [p for p in order if all(f in FETCH_PRIVACY_FLAGS.get(p, ()) for f in flags)]
+    keep = [p for p in eligible if p in FETCH and not unavailable_reason(p, "fetch")]
+    if not eligible:
+        supporters = sorted(p for p, fs in FETCH_PRIVACY_FLAGS.items() if all(f in fs for f in flags))
+        die(f"fetch {label} needs a provider that honours it ({', '.join(supporters) or 'none'}); "
+            f"the requested chain does not include one ({', '.join(order) or 'empty'})")
+    if not keep:
+        why = []
+        for p in eligible:
+            reason = unavailable_reason(p, "fetch") or ("no fetch adapter", "-")
+            why.append(f"{p}: {reason[1]}")
+        die(f"fetch {label} needs {' and '.join(flags)}, but no provider that honours it is available "
+            f"({'; '.join(why)}); no request was sent")
+    dropped = [p for p in order if p not in keep]
+    NOTES.append(f"fetch: {label} is honoured only by {', '.join(keep)}"
+                 + (f"; skipped {', '.join(dropped)}" if dropped else ""))
+    return keep
 
 
 def fetch_many(order, urls, a):
@@ -144,6 +235,15 @@ def fetch_many(order, urls, a):
 def cmd_fetch(a):
     order = build_order("fetch", a.provider, a.only)
     a.urls = [u if re.match(r"^https?://", u, re.I) else "https://" + u for u in a.urls]
+    if getattr(a, "advanced", False):
+        # Only Parallel Extract honours a.advanced; never fall through to a provider that silently ignores it.
+        if "parallel" not in order:
+            die("--advanced is only supported by parallel (Parallel Extract advanced mode), and parallel is not "
+                "in the requested fetch providers; add -p parallel or drop --advanced")
+        if any(p != "parallel" for p in order):
+            NOTES.append("--advanced is parallel-only; other fetch providers were skipped")
+        order = ["parallel"]
+    order = _fetch_privacy_order(order, a)
 
     def one(url):
         try:
@@ -340,13 +440,38 @@ def print_find_results(results: list, a):
 
 
 def cmd_find(a):
-    a.query = " ".join(a.query).strip()
-    if not a.query:
-        die("empty query")
+    kind = a.kind
+    if kind == "price":
+        url = getattr(a, "url", None)
+        if not url:
+            q = getattr(a, "query", None)
+            if isinstance(q, (list, tuple)):
+                q = " ".join(q)
+            url = (q or "").strip()
+        if not url:
+            die("find price needs a URL")
+        a.url = url
+        raw_countries = getattr(a, "countries", None)
+        country = getattr(a, "country", None)
+        if raw_countries is not None and country is not None:
+            die("find price: give --countries or --country, not both")
+        try:
+            if country is not None:
+                a.countries = parse_country_codes(country)
+            else:
+                a.countries = _normalize_countries(raw_countries)
+        except ValueError as e:
+            die(str(e))
+        a.fresh = bool(getattr(a, "fresh", False))
+        label = f"price {url}"
+    else:
+        a.query = " ".join(a.query).strip()
+        if not a.query:
+            die("empty query")
+        label = f'{kind} "{a.query[:80]}"'
     a.fast = getattr(a, "fast", False)
     a.deep = getattr(a, "deep", False)
     a.include, a.exclude = domains(getattr(a, "include", None)), domains(getattr(a, "exclude", None))
-    kind = a.kind
     adapters = OPS.get(kind) or {}
     try:
         p, res, attempts, secs = run_chain(kind, build_order(kind, a.provider, a.only), adapters,
@@ -366,7 +491,7 @@ def cmd_find(a):
         return
     results = res.get("results") or []
     mode = res.get("mode") or ""
-    print_header(f'{kind} "{a.query[:80]}"', p, secs, attempts, f"{mode + ' · ' if mode else ''}{len(results)} results")
+    print_header(label, p, secs, attempts, f"{mode + ' · ' if mode else ''}{len(results)} results")
     print()
     print_find_results(results, a)
 
@@ -544,7 +669,7 @@ def cmd_test(a):
         except ProviderError as e:
             extra = ""
             if e.kind == "exhausted" and p != "keenable":
-                extra = f" -> paused until {mark_exhausted(pause_scope(p, 'search'), e.msg)}"
+                extra = f" -> paused until {mark_exhausted(pause_scope(p, 'search'), e.msg, getattr(e, 'window_seconds', None))}"
             print(f"{p:<10} FAIL   {e.kind}: {e.msg[:160]}{extra}{tag}")
         except Exception as e:
             print(f"{p:<10} ERROR  {type(e).__name__}: {e}{tag}")
@@ -608,7 +733,8 @@ def build_parser():
     g.add_argument("--include-prefer", action="store_true", dest="include_prefer",
                    help="tavily: rank --include domains instead of restricting to them")
     g.add_argument("--meta", action="store_true", help="brave: add source metadata (site name) to each result")
-    g.add_argument("--dynamic", action="store_true", help="exa: dynamic per-query highlights (beta)")
+    g.add_argument("--dynamic", action="store_true",
+                   help="no-op, kept for compatibility (exa dynamic highlights are now the default)")
     g.add_argument("--goggle", action="append", dest="goggles", metavar="URL",
                    help="brave goggle URL or inline rule, repeatable (up to 3)")
     g.add_argument("--location", metavar="PLACE", help="firecrawl: location used for geo-ranked results")
@@ -632,7 +758,7 @@ def build_parser():
     g.add_argument("--archived", action="store_true", help="include archived repositories")
     g.add_argument("--fork", action="store_true", help="include forks")
 
-    g = s.add_argument_group("law (with -t law; firecrawl government index)")
+    g = s.add_argument_group("law (with -t law; firecrawl government index, exa legal library)")
     g.add_argument("--jurisdiction", metavar="US-CA", help="jurisdiction code")
     g.add_argument("--court", metavar="NAME", help="court name")
 
@@ -675,6 +801,9 @@ def build_parser():
     f.add_argument("--stealth", action="store_true", help="firecrawl enhanced proxy for hard anti-bot sites")
     f.add_argument("--max-chars", type=int, default=30000, help="print at most N chars per page (0 = no limit)")
     f.add_argument("--save", metavar="DIR", help="write each full page to DIR/<slug>.md and print a preview")
+    f.add_argument("--advanced", action="store_true",
+                   help="parallel Extract advanced mode: clicks and paginates the page toward --question; "
+                        "parallel only (no fallback) and costs $5 per 1,000 URLs, can take minutes")
 
     g = f.add_argument_group("retrieval and output")
     g.add_argument("--as-of", dest="as_of", help="read the page as it stood at this date (exa, parallel)")
@@ -731,13 +860,21 @@ def build_parser():
     f.set_defaults(fn=cmd_fetch)
 
     fd = sub.add_parser("find", parents=[common],
-                        help="vertical lookup: places, shopping, flights, hotels or rich results")
-    fd.add_argument("kind", choices=["places", "shopping", "flights", "hotels", "rich"])
-    fd.add_argument("query", nargs="+")
+                        help="vertical lookup: places, shopping, flights, hotels, rich results or a price comparison")
+    fd.add_argument("kind", choices=["places", "shopping", "flights", "hotels", "rich", "price"])
+    fd.add_argument("query", nargs="+", metavar="TARGET", action=_FindTargetAction,
+                    help="query words, or the pricing-page URL for price")
     fd.add_argument("-n", "--num", type=int, default=8)
     fd.add_argument("--country", help="2-letter country code")
     fd.add_argument("--fast", action="store_true", help="places: fast mode")
     fd.add_argument("--deep", action="store_true", help="places: advanced mode")
+
+    g = fd.add_argument_group("price (context.dev price.context.dev)")
+    g.add_argument("--countries", type=_countries_arg, metavar="CC,CC", help="price: comma-separated 2-letter "
+                   "country codes, lowercased (e.g. us,gb,in); default is the service's 14 countries, and more "
+                   "than 14 needs CONTEXT_DEV_API_KEY")
+    g.add_argument("--fresh", action="store_true",
+                   help="price: bypass the cache (X-No-Cache; needs CONTEXT_DEV_API_KEY)")
 
     g = fd.add_argument_group("places")
     g.add_argument("--near", metavar="PLACE", help="location name or address")

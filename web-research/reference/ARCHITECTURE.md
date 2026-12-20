@@ -19,7 +19,7 @@ web-research/
 1. A provider module defines adapter functions and exports them in `CAPS = {op_name: function}`. The registry builds the dispatch tables from `CAPS`; nothing else needs editing to add an adapter.
 2. `from wscore.core import *` (or `from .core import *` inside wscore) gives every helper, including the private ones (`_cap`, `_err_text`, `_domain`). Do not edit `core.py`, `registry.py`, `commands.py` or `ws.py` unless that is your assignment; report what you need in OPEN. Python 3.12, standard library only.
 3. Network: use `api(provider, method, url, body=..., params=..., timeout=..., headers={extra}, bearer=bool)` for keyed calls (it adds the provider's auth header). Use `http_json(...)` directly for keyless calls. Both honour dry-run mode (`WS_DRY_RUN=1` prints the request, with secrets redacted, and exits 0 before sending anything).
-4. Errors: raise `ProviderError(kind, message, status=None)`. Kinds: `nokey`, `exhausted` (out of credits: the provider is paused), `auth`, `forbidden`, `rate`, `http`, `network`, `timeout`, `empty` (no results or no content), `blocked` (bot wall), `unsupported` (this provider cannot do this particular request; the chain moves on). Never raise bare exceptions for expected conditions. For jobs that outlive `--max-wait` call `poll(...)`, which raises `JobPending(handle, status)`.
+4. Errors: raise `ProviderError(kind, message, status=None, window_seconds=None)`. Kinds: `nokey`, `exhausted` (out of credits: the provider is paused; `window_seconds` is the allowance window for TinyFish Hobby search/fetch and sets the pause length), `auth`, `forbidden`, `rate`, `http`, `network`, `timeout`, `empty` (no results or no content), `blocked` (bot wall), `unsupported` (this provider cannot do this particular request; the chain moves on). Never raise bare exceptions for expected conditions. For jobs that outlive `--max-wait` call `poll(...)`, which raises `JobPending(handle, status)`.
 5. Optional CLI inputs arrive on the args object `a` (argparse Namespace). Read every optional field with `getattr(a, "name", None)`, never `a.name`: the command layer may not define it for every command, and tests build the object by hand.
 6. Warnings that change what the user should believe (a filter silently relaxed, results capped, a deprecated parameter, a cost the user did not ask for) go to `NOTES.append("...")`; they are printed once under the result header.
 7. Cost safety. Never start a call that can cost more than about 5 cents without an explicit flag from the user (an explicit `--effort`, `--budget`, or an environment variable the docs already name); default to the cheapest mode. Put the cost in the `mode` string or a NOTE when it is known.
@@ -58,23 +58,25 @@ New ops added in this round (each is a `CAPS` key; the command layer wires them)
 |---|---|---|
 | `search_images` | `fn(a)` | search shape plus `"image_url"` and `"extra"` (size, source page) |
 | `search_podcasts` | `fn(a)` | search shape (episode, show, date, audio/page URL) |
-| `search_law` | `fn(a)` | search shape; `a.jurisdiction`, `a.court` optional |
+| `search_law` | `fn(a)` | search shape; `a.jurisdiction`, `a.court` optional (firecrawl accepts US or US-* only and rejects the rest; exa appends them to the query text) |
 | `places` | `fn(a)` | `{"results": [{"name","address","lat","lon","rating","phone","url","hours","extra","snippet"}], "mode"}`; input `a.query`, optional `a.near`, `a.lat`, `a.lon`, `a.num` |
 | `shopping` | `fn(a)` | `{"results": [{"title","price","currency","merchant","url","image_url","rating","snippet"}], "mode"}` |
 | `flights` | `fn(a)` | `{"results": [{"summary","price","currency","depart","arrive","duration","stops","airline","url"}], "mode"}`; input `a.origin`, `a.destination`, `a.depart`, `a.return_date`, `a.passengers`, `a.cabin` |
 | `hotels` | `fn(a)` | `{"results": [{"name","address","price","currency","rating","url","snippet"}], "mode"}`; input `a.place`, `a.checkin`, `a.checkout`, `a.guests` |
 | `rich` | `fn(a)` | `{"kind": "weather|stock|sports|...", "data": object, "text": str}`; Brave rich results for `a.query` |
 | `interact` | `fn(url, goal, a)` | like `agent` |
+| `price` | `fn(a)` | `{"results": [{"title","url","snippet","price"?,"currency"?,"extra"?}], "mode"}`; one result per plan, cheapest first; `mode` carries the API verdict (including `insufficient_data`, where priced plans are still returned with a note that one country or too few cannot be compared; empty only when nothing is priced); input `a.url`, optional `a.countries` (list of 2-letter codes), `a.fresh`; context.dev price.context.dev, key needed above 14 countries or with `fresh` |
 
 For `search_*` ops the `ws` command layer uses `OPS["search_<type>"]` when `-t <type>` is images, podcasts or law; the old types still use `OPS["search"]` and branch on `a.type`.
 
 ### Optional fields on `a` (read with getattr; absent means "not requested")
 
-- search: `as_of` (aware datetime: point-in-time search), `safesearch` ("off", "moderate", "strict"), `goggles` (list of goggle URLs or inline rules), `language` (ISO code), `max_age_hours` (int, freshness of the index copy), `no_cards` (bool), `session_id` (str), `lat`, `lon`, `city`, `repo`, `lang_filter`, `min_stars` (code search filters), `jurisdiction`, `court`, `schema` (JSON Schema for a structured synthesis), `papers_index` (bool).
-- fetch: `as_of`, `max_age_hours`, `include_selectors`, `exclude_selectors` (lists of CSS selectors), `country`, `ocr` (bool), `network` (bool: capture XHR calls), `proxy` (str), `partial` (bool: return what loaded on timeout), `links` (bool), `fmt` ("markdown", "html", "json").
+- search: `as_of` (aware datetime: point-in-time search), `safesearch` ("off", "moderate", "strict"), `goggles` (list of goggle URLs or inline rules), `language` (ISO code), `max_age_hours` (int, freshness of the index copy), `no_cards` (bool), `session_id` (str), `lat`, `lon`, `city`, `repo`, `lang_filter`, `min_stars` (code search filters), `jurisdiction`, `court`, `schema` (JSON Schema for a structured synthesis), `papers_index` (bool), `dynamic` (bool; Exa legacy flag, now a no-op), `lane` (firecrawl; only `instant` is offered, any other value is ignored with a NOTE).
+- fetch: `as_of`, `max_age_hours`, `include_selectors`, `exclude_selectors` (lists of CSS selectors), `country`, `ocr` (bool), `network` (bool: capture XHR calls), `proxy` (str), `partial` (bool: return what loaded on timeout), `links` (bool), `fmt` ("markdown", "html", "json"), `advanced` (bool: Parallel Extract `mode: "advanced"`; `cmd_fetch` restricts the order to parallel and errors when parallel is not requested; unavailable on `WS_EU=1`; `-q` becomes the objective), `zdr` and `redact_pii` (bool: only Firecrawl fetch honours them; `cmd_fetch` restricts the chain to adapters that honour every flag set, notes skipped providers, never falls back or uses a keyless adapter, and exits 1 if none is available or with `--advanced`).
+- find price: `url`, `countries` (list of 2-letter codes), `fresh` (bool: bypass the cache, needs a key).
 - research: `budget_usd` (float cap), `continue_id` (str: follow-up on an earlier run), `output_language`, `include`/`exclude` (domain lists), `output_length`, `effort`, `max_wait`.
 - agent: `max_steps`, `max_duration`, `schema`, `stealth`, `proxy`, `max_wait`.
-- global: `WS_EU=1` in `.env` selects the EU endpoint where a provider has one (Exa, Parallel); `WS_DRY_RUN=1` prints requests instead of sending them.
+- global: `WS_EU=1` in `.env` selects the EU endpoint where a provider has one (Exa: search `auto`/`lite`, contents, decisions, agent; Parallel: search `turbo`/`fast`/`basic`, extract fast only); `WS_DRY_RUN=1` prints requests instead of sending them.
 
 ## Chains
 

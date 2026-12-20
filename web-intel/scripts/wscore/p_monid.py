@@ -15,9 +15,11 @@ from .core import *  # noqa: F401,F403
 SFT_ENDPOINTS: frozenset[str] = frozenset({
     "/free/youtube/search",
     "/free/youtube/video",
+    "/free/youtube/channel",
     "/free/youtube/channel-videos",
     "/free/youtube/comments",
     "/free/youtube/transcript",
+    "/free/reddit/search",
     "/free/reddit/subreddit-posts",
     "/free/reddit/post",
     "/free/reddit/comments",
@@ -26,23 +28,28 @@ SFT_ENDPOINTS: frozenset[str] = frozenset({
     "/free/tiktok/profile",
     "/free/tiktok/video",
     "/free/tiktok/videos",
+    "/free/tiktok/comments",
     "/free/tiktok/transcript",
     "/free/x/search",
     "/free/x/profile",
     "/free/x/replies",
     "/free/x/followers",
+    "/free/instagram/profile",
     "/free/instagram/posts",
     "/free/instagram/reels",
+    "/free/instagram/comments",
     "/free/linkedin/search",
     "/free/linkedin/enrich",
     "/free/people/enrich",
+    "/free/people/search-by-description",
 })
 
 TERMINAL_STATUSES = frozenset({"COMPLETED", "FAILED", "BLOCKED", "STOPPED", "CANCELLED", "TIMED_OUT"})
 
 SFT_LIMITS_LINE = (
     "monid sft free limits: 300/day across all sft; 200/day and 50/hour shared by instagram/youtube/tiktok/x/"
-    "reddit/linkedin; /free/linkedin/* and /free/people/enrich 30/day each (people/enrich 3/min)"
+    "reddit/linkedin; /free/linkedin/*, /free/people/enrich and /free/people/search-by-description 30/day each "
+    "(people/enrich 3/min; search-by-description 3/min)"
 )
 
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")

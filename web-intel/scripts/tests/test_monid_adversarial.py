@@ -384,7 +384,7 @@ def test_output_null_is_returned_as_none_and_adapters_handle_it(fake_http, monke
     fake_http.routes.clear()
     fake_http.add("POST", "api.monid.ai/v1/run", _completed(None))
     with pytest.raises(core.ProviderError) as e:
-        i_monid.monid_people(types.SimpleNamespace(action="search", query="Jane", filters={}, num=5))
+        i_monid.monid_people(types.SimpleNamespace(action="search", query="Jane", filters={"title": "CEO"}, num=5))
     assert e.value.kind == "empty"
 
 
@@ -693,6 +693,32 @@ def test_key_echoed_in_server_error_body_is_redacted(monkeypatch):
     with pytest.raises(core.ProviderError) as e:
         p_monid.run_sft("/free/reddit/user", {"handle": "spez"})
     assert FAKE_KEY not in e.value.msg
+
+
+# --- people search-by-description fallback ----------------------------------------------------------
+
+def test_people_search_description_fallback_uses_sft_max_cost_zero_and_long_timeout(fake_http):
+    fake_http.add("POST", "api.monid.ai/v1/run", _completed(
+        None, {"httpStatus": 404, "error": {"message": "no match"}}), once=True)
+    fake_http.add("POST", "api.monid.ai/v1/run", _completed({"people": [
+        {"name": "Alex Kim", "title": "CTO", "company": "Acme", "location": "Berlin", "linkedinUrl": None}]}))
+    res = i_monid.monid_people(make_args(action="search", query="CTOs in Berlin", filters={}, num=3))
+    assert res["mode"] == "monid sft people search-by-description (free)"
+    assert res["records"][0]["name"] == "Alex Kim"
+    assert len(fake_http.calls) == 2
+    for call in fake_http.calls:
+        assert call["body"]["provider"] == "sft" and call["body"]["maxCost"] == 0
+    assert fake_http.calls[0]["body"]["endpoint"] == "/free/linkedin/search"
+    assert fake_http.calls[1]["body"]["endpoint"] == "/free/people/search-by-description"
+    assert fake_http.calls[1]["body"]["input"] == {"description": "CTOs in Berlin", "limit": 3}
+    assert fake_http.calls[1]["timeout"] == i_monid.DESCRIPTION_TIMEOUT
+
+
+def test_people_search_description_fallback_not_run_for_zero_num(monkeypatch):
+    fake = _fake_sft(monkeypatch, {"/free/linkedin/search": {"people": []}})
+    res = i_monid.monid_people(make_args(action="search", query="CTOs in Berlin", filters={}, num=0))
+    assert res["records"] == []
+    assert fake.calls == []
 
 
 # --- people enrich name-match logic ---------------------------------------------------------------

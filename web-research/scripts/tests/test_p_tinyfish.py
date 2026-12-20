@@ -1,5 +1,8 @@
 """Offline tests for the TinyFish everyday adapters (fake HTTP; no network)."""
 
+import datetime as dt
+import json
+
 import pytest
 
 from wscore import core, p_tinyfish as tf
@@ -490,3 +493,111 @@ def test_research_low_efforts_do_not_start_a_two_dollar_run(fake_http, monkeypat
         tf.tinyfish_research(make_args(query="q", effort=effort, max_wait=1))
     assert e.value.kind == "unsupported"
     assert not fake_http.calls
+
+
+# ---------------------------------------------- Hobby free allowance (429) errors and pauses
+
+TF_DAILY_429 = json.dumps({"error": {
+    "code": "RATE_LIMIT_EXCEEDED",
+    "message": "You've reached your daily free Search limit. Your allowance resets at 00:00 UTC.",
+    "details": {"reason": "free_allowance_exhausted", "window_seconds": 86400}}})
+TF_MINUTE_429 = json.dumps({"error": {
+    "code": "RATE_LIMIT_EXCEEDED",
+    "message": "Rate limit exceeded. Limit: 30 requests per minute.",
+    "details": {"limit": 30, "unit": "requests", "window_seconds": 60}}})
+FIXED_UTC = dt.datetime(2026, 12, 20, 10, 20, tzinfo=dt.timezone.utc)
+
+
+def test_tinyfish_daily_allowance_429_maps_to_exhausted():
+    err = core._status_error(429, core._err_text(TF_DAILY_429), TF_DAILY_429)
+    assert err.kind == "exhausted" and err.status == 429
+    assert err.window_seconds == 86400
+    via_msg = core._status_error(429, TF_DAILY_429)  # raw JSON body passed as the message
+    assert via_msg.kind == "exhausted" and via_msg.window_seconds == 86400
+
+
+def test_tinyfish_per_minute_429_stays_rate():
+    err = core._status_error(429, core._err_text(TF_MINUTE_429), TF_MINUTE_429)
+    assert err.kind == "rate" and err.status == 429
+
+
+def test_tinyfish_free_allowance_429_without_window_is_exhausted():
+    body = json.dumps({"error": {"code": "RATE_LIMIT_EXCEEDED", "message": "Daily limit reached.",
+                                 "details": {"reason": "free_allowance_exhausted"}}})
+    err = core._status_error(429, core._err_text(body), body)
+    assert err.kind == "exhausted" and err.window_seconds is None
+
+
+def test_tinyfish_search_pause_is_hourly(fake_http, monkeypatch):
+    monkeypatch.setattr(core, "now_utc", lambda: FIXED_UTC)
+    assert core.mark_exhausted("tinyfish:search", "free_allowance_exhausted") == "2026-12-20 11:05Z"
+    assert core.mark_exhausted("tinyfish:search", "free_allowance_exhausted", 3600) == "2026-12-20 11:05Z"
+
+
+def test_tinyfish_fetch_pause_is_daily_reset(fake_http, monkeypatch):
+    monkeypatch.setattr(core, "now_utc", lambda: FIXED_UTC)
+    assert core.mark_exhausted("tinyfish:fetch", "free_allowance_exhausted") == "2026-12-21 00:05Z"
+
+
+def test_tinyfish_search_pause_uses_the_api_daily_window_when_given(fake_http, monkeypatch):
+    monkeypatch.setattr(core, "now_utc", lambda: FIXED_UTC)
+    assert core.mark_exhausted("tinyfish:search", "daily free allowance", 86400) == "2026-12-21 00:05Z"
+
+
+def test_run_chain_uses_the_tinyfish_reset_window_for_the_pause(fake_http, monkeypatch):
+    monkeypatch.setattr(core, "now_utc", lambda: FIXED_UTC)
+    err = core._status_error(429, core._err_text(TF_DAILY_429), TF_DAILY_429)
+
+    def adapter(a):
+        raise err
+
+    with pytest.raises(core.AllFailed) as ei:
+        core.run_chain("search", ["tinyfish"], {"tinyfish": adapter}, lambda p, fn: fn(None))
+    rec = core.paused("tinyfish:search")
+    assert rec is not None and rec["until"].startswith("2026-12-21T00:05")
+    assert "paused until 2026-12-21 00:05Z" in ei.value.attempts[0][2]
+
+
+def test_tinyfish_below_day_windows_are_t_plus_window_not_hour_aligned(fake_http, monkeypatch):
+    monkeypatch.setattr(core, "now_utc", lambda: FIXED_UTC)
+    assert core.mark_exhausted("tinyfish:search", "free_allowance_exhausted", 60) == "2026-12-20 10:26Z"
+    assert core.mark_exhausted("tinyfish:search", "free_allowance_exhausted", 1800) == "2026-12-20 10:55Z"
+    assert core.mark_exhausted("tinyfish:search", "free_allowance_exhausted", 3600) == "2026-12-20 11:05Z"
+
+
+def test_tinyfish_mark_exhausted_ignores_boolean_window(fake_http, monkeypatch):
+    monkeypatch.setattr(core, "now_utc", lambda: FIXED_UTC)
+    assert core.mark_exhausted("tinyfish:fetch", "free_allowance_exhausted", True) == "2026-12-21 00:05Z"
+
+
+def test_tinyfish_boolean_window_seconds_is_ignored(fake_http):
+    body = json.dumps({"error": {
+        "code": "RATE_LIMIT_EXCEEDED", "message": "Daily free Search limit reached.",
+        "details": {"reason": "free_allowance_exhausted", "window_seconds": True}}})
+    err = core._status_error(429, core._err_text(body), body)
+    assert err.kind == "exhausted" and err.window_seconds is None
+
+
+def test_tinyfish_minute_limit_429_with_monthly_message_stays_rate(fake_http):
+    body = json.dumps({"error": {
+        "code": "RATE_LIMIT_EXCEEDED",
+        "message": "Your monthly plan allows 30 requests per minute.",
+        "details": {"limit": 30, "unit": "requests", "window_seconds": 60}}})
+    err = core._status_error(429, core._err_text(body), body)
+    assert err.kind == "rate" and err.status == 429
+    via_msg = core._status_error(429, body)
+    assert via_msg.kind == "rate" and via_msg.status == 429
+    assert core._status_error(429, core._err_text(TF_DAILY_429), TF_DAILY_429).kind == "exhausted"
+
+
+def test_tinyfish_non_free_allowance_exhaustion_pauses_until_0005(fake_http, monkeypatch):
+    monkeypatch.setattr(core, "now_utc", lambda: FIXED_UTC)
+    reason = "INSUFFICIENT_CREDITS: wallet balance is empty"
+    assert core.mark_exhausted("tinyfish:search", reason) == "2026-12-21 00:05Z"
+    assert core.mark_exhausted("tinyfish:fetch", reason) == "2026-12-21 00:05Z"
+
+
+def test_tinyfish_reported_window_still_uses_the_window_pause(fake_http, monkeypatch):
+    monkeypatch.setattr(core, "now_utc", lambda: FIXED_UTC)
+    assert core.mark_exhausted("tinyfish:fetch", "rate limited", 3600) == "2026-12-20 11:05Z"
+    assert core.mark_exhausted("tinyfish:search", "free_allowance_exhausted", 1800) == "2026-12-20 10:55Z"

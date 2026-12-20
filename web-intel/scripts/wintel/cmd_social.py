@@ -10,11 +10,11 @@ from .output import info
 
 # Hardcoded on purpose: the command layer validates the platform/action pair without importing i_monid.
 SOCIAL_ACTIONS = {
-    "youtube": ("search", "video", "channel", "comments", "transcript"),
-    "reddit": ("subreddit", "post", "comments", "user"),
-    "tiktok": ("search", "profile", "video", "videos", "transcript"),
+    "youtube": ("search", "video", "channel", "profile", "comments", "transcript"),
+    "reddit": ("search", "subreddit", "post", "comments", "user"),
+    "tiktok": ("search", "profile", "video", "videos", "comments", "transcript"),
     "x": ("search", "profile", "replies", "followers"),
-    "instagram": ("posts", "reels"),
+    "instagram": ("profile", "posts", "reels", "comments"),
 }
 _ALL_ACTIONS = tuple(dict.fromkeys(act for actions in SOCIAL_ACTIONS.values() for act in actions))
 

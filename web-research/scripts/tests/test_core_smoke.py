@@ -18,3 +18,21 @@ def test_unmatched_request_fails(fake_http):
 def test_434_is_not_credit_exhaustion():
     e = core._status_error(434, "capacity")
     assert e.kind == "rate"
+
+
+def test_other_provider_monthly_429_still_classified_exhausted():
+    body = '{"error": {"message": "monthly credit quota exceeded"}}'
+    e = core._status_error(429, core._err_text(body), body)
+    assert e.kind == "exhausted"
+
+
+def test_plain_monthly_429_message_still_classified_exhausted():
+    e = core._status_error(429, "monthly usage limit reached")
+    assert e.kind == "exhausted"
+
+
+def test_other_provider_details_limit_429_stays_exhausted():
+    body = '{"error":"credit balance exhausted","details":{"limit":100}}'
+    e = core._status_error(429, core._err_text(body), body)
+    assert e.kind == "exhausted"
+    assert e.window_seconds is None

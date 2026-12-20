@@ -5,12 +5,19 @@ CAPS maps a pro op name to its adapter; wintel/registry.py builds the tables. Se
 Ops
 ---
 decide         POST /search with `decisions` (typed answers) and/or `outputSchema`; one request, no extra charge.
-monitor        POST/GET/DELETE /monitors, POST /monitors/{id}/trigger, GET /monitors/{id}/runs. Delivery is
-               webhook-only: Exa pushes completed runs to a public HTTPS endpoint, so a local CLI cannot receive them.
-               Without `a.webhook` the monitor is created without delivery and read by polling `events` (the runs
-               endpoint). Limits (from the Exa docs): interval only, minimum 1h, no cron; the search object accepts
-               only query / numResults / includeDomains / excludeDomains / contents; at most 10 new pages per run;
-               webhookSecret is returned once at creation and is needed to verify Exa-Signature; runs never overlap.
+monitor        POST/GET/DELETE /monitors, POST /monitors/{id}/trigger, GET /monitors/{id}/runs[/{runId}].
+               Two monitor types: search (a.target is a search query -> `search` object) and URL (a.target is one
+               or whitespace-separated HTTP(S) URLs, 1-100 unique, <=2048 chars each -> type "url" with `urls`,
+               `instructions` from a.goal <=4096 chars, `outputSchema` from a.schema, interval trigger from
+               a.schedule). Exa's OpenAPI requires a webhook on create for both types; for URL monitors a missing
+               a.webhook raises unsupported naming --webhook rather than silently creating a search monitor.
+               Search monitors keep the existing behavior (optional webhook, goal stored in metadata only).
+               Limits (from the Exa docs/spec): interval only, minimum 1h, no cron; search accepts only query /
+               numResults / includeDomains / excludeDomains / contents; at most 10 new search pages per run;
+               webhookSecret is returned once at creation and verifies Exa-Signature; runs never overlap.
+               `list` sends type=all so both monitor types are returned. `events` reads runs; for URL runs each
+               result entry reports hasChange and, when changed, content and the unified text diff (first 25 entries
+               per run come from the list endpoint; any hasMore pages are fetched via GET /runs/{runId}).
                Practical local pattern: create -> run -> events (poll; output is null until a run completes).
 enrich         one Exa Agent run per call, `input.data` holds the row, `outputSchema` is built from `columns`.
 enrich_batch   one Exa Agent run for many rows (outputSchema root `rows`); same finisher as enrich.
@@ -290,18 +297,64 @@ def _period(s):
 def _webhook_url(url):
     u = str(url or "").strip()
     if not u.lower().startswith("https://"):
-        raise ProviderError("unsupported", "Exa webhooks need a public HTTPS URL")
-    host = (urllib.parse.urlsplit(u).hostname or "").lower()
+        raise ProviderError("unsupported", "Exa --webhook needs a public HTTPS URL")
+    try:
+        host = (urllib.parse.urlsplit(u).hostname or "").lower()
+    except ValueError:
+        raise ProviderError("unsupported", f"Exa --webhook is not a valid URL: {u!r}") from None
     if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local") or host == "example.com" \
             or host.endswith(".example.com"):
-        raise ProviderError("unsupported", f"Exa rejects {host or 'this host'} as a webhook destination")
+        raise ProviderError("unsupported", f"Exa rejects {host or 'this host'} as a --webhook destination")
     return u
+
+
+def _target_urls(target):
+    """Whitespace-separated HTTP(S) URLs as a URL-monitor target, or None for a search query.
+    A target that mixes URLs and other words is refused rather than silently treated as a search."""
+    tokens = target.split()
+    flags = [t.lower().startswith(("http://", "https://")) for t in tokens]
+    if not any(flags):
+        return None
+    if not all(flags):
+        raise ProviderError("unsupported",
+                            "monitor target mixes URLs and search text; pass only whitespace-separated http(s) "
+                            "URLs for a URL monitor, or a plain search query for a search monitor")
+    urls, seen = [], set()
+    for u in tokens:
+        if len(u) > 2048:
+            raise ProviderError("unsupported", "Exa URL monitor URLs must be at most 2048 characters each")
+        try:
+            parts = urllib.parse.urlsplit(u)
+        except ValueError:
+            raise ProviderError("unsupported", f"not a valid http(s) URL for a URL monitor: {u!r}") from None
+        if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+            raise ProviderError("unsupported", f"not a valid http(s) URL for a URL monitor: {u!r}")
+        if u not in seen:
+            seen.add(u)
+            urls.append(u)
+    if len(urls) > 100:
+        raise ProviderError("unsupported", f"Exa URL monitors accept at most 100 URLs (got {len(urls)})")
+    if len(urls) < len(tokens):
+        NOTES.append(f"exa: removed {len(tokens) - len(urls)} duplicate URL(s); Exa requires unique URLs")
+    return urls
 
 
 def _monitor_brief(m):
     m = m if isinstance(m, dict) else {}
-    out = {"id": m.get("id"), "status": m.get("status"),
-           "target": (m.get("search") or {}).get("query"),
+    kind = m.get("type") or ("url" if ("urls" in m or "url" in m) else "search")
+    if kind == "url":
+        urls = m.get("urls")
+        if isinstance(urls, list):
+            target = list(urls)
+        elif isinstance(urls, str) and urls:
+            target = [urls]
+        elif m.get("url"):
+            target = [m["url"]]
+        else:
+            target = []
+    else:
+        target = (m.get("search") or {}).get("query")
+    out = {"id": m.get("id"), "type": kind, "status": m.get("status"), "target": target,
            "schedule": ((m.get("trigger") or {}).get("period") or "manual"), "events": []}
     if m.get("name"):
         out["name"] = m.get("name")
@@ -310,19 +363,79 @@ def _monitor_brief(m):
     return out
 
 
+def _url_run_results(results):
+    rows = []
+    for x in results or []:
+        if not isinstance(x, dict):
+            continue
+        row = {"url": x.get("url"), "hasChange": bool(x.get("hasChange"))}
+        for key in ("content", "diff", "error", "statusCode", "fetchedAt", "previousFetchedAt"):
+            if x.get(key) is not None:
+                row[key] = x.get(key)
+        rows.append(row)
+    return rows
+
+
 def _run_brief(run):
-    out = run.get("output") or {}
-    return {"id": run.get("id"), "status": run.get("status"), "created_at": run.get("createdAt"),
-            "completed_at": run.get("completedAt"), "fail_reason": run.get("failReason"),
-            "results": out.get("results") or [], "content": out.get("content")}
+    out = run.get("output")
+    out = out if isinstance(out, dict) else {}
+    raw = out.get("results") or []
+    kind = run.get("type") or ("url" if any(isinstance(x, dict) and "hasChange" in x for x in raw) else "search")
+    brief = {"id": run.get("id"), "type": kind, "status": run.get("status"),
+             "created_at": run.get("createdAt"), "completed_at": run.get("completedAt"),
+             "fail_reason": run.get("failReason")}
+    if kind == "url":
+        brief["results"] = _url_run_results(raw)
+        brief["has_more"] = bool(out.get("hasMore"))
+        brief["next_cursor"] = out.get("nextCursor")
+    else:
+        brief["results"] = raw
+        brief["content"] = out.get("content")
+    return brief
+
+
+def _monitor_create_url(a, target, urls):
+    webhook = getattr(a, "webhook", None)
+    if not webhook:
+        raise ProviderError("unsupported",
+                            "Exa URL monitors require a webhook (the API requires webhook on create); "
+                            "pass --webhook URL with a public HTTPS endpoint")
+    body = {"type": "url", "urls": urls,
+            "name": str(getattr(a, "name", None) or (urls[0] if len(urls) == 1 else target))[:250]}
+    goal = getattr(a, "goal", None)
+    if goal:
+        text = str(goal)
+        if len(text) > 4096:
+            text = text[:4096]
+            NOTES.append("exa: URL monitor instructions truncated to 4096 characters")
+        body["instructions"] = text
+    else:
+        NOTES.append("no --goal: Exa URL monitors report any text change on the watched pages")
+    period = _period(getattr(a, "schedule", None))
+    if period:
+        body["trigger"] = {"type": "interval", "period": period}
+    else:
+        NOTES.append("manual-only monitor: no schedule given, run it with `monitor run`")
+    body["webhook"] = {"url": _webhook_url(webhook), "events": ["monitor.run.completed"]}
+    if getattr(a, "schema", None):
+        body["outputSchema"] = a.schema
+    r = api("exa", "POST", f"{_base()}/monitors", body=body, timeout=_timeout(a, 60))
+    NOTES.append("exa monitors bill per run ($2/1k requests + $1/1k pages, $1/1k results above 10); the first "
+                 "successful check of each URL records its baseline and reports no changes")
+    out = _monitor_brief(r)
+    if r.get("webhookSecret"):
+        out["webhook_secret"] = r["webhookSecret"]
+        NOTES.append("webhookSecret is shown once: store it to verify the Exa-Signature header")
+    return out
 
 
 def _monitor_create(a):
     target = (getattr(a, "target", None) or getattr(a, "query", None) or "").strip()
     if not target:
         raise ProviderError("unsupported", "monitor create needs a.target (a URL or a search query)")
-    if target.lower().startswith(("http://", "https://")):
-        NOTES.append("Exa monitors watch a saved search, not a single page; the URL is used as query text")
+    urls = _target_urls(target)
+    if urls is not None:
+        return _monitor_create_url(a, target, urls)
     search = {"query": target, "contents": {"highlights": True}}
     n = getattr(a, "max_results", None) or getattr(a, "num", None)
     if n:
@@ -355,6 +468,46 @@ def _monitor_create(a):
     return out
 
 
+def _full_url_run(base, qid, run, timeout):
+    """Fetch the remaining URL results of a run from GET /monitors/{id}/runs/{runId} when the list page says hasMore."""
+    out = run.get("output")
+    out = out if isinstance(out, dict) else {}
+    raw = out.get("results") or []
+    kind = run.get("type") or ("url" if any(isinstance(x, dict) and "hasChange" in x for x in raw) else "search")
+    if kind != "url" or not (out.get("hasMore") and out.get("nextCursor")):
+        return run
+    rid = run.get("id")
+    if not rid:
+        return run
+    raw_rid = _path_id(rid, "monitor run")
+    results = list(raw)
+    has_more, cursor, pages = True, out.get("nextCursor"), 0
+    seen, repeated = set(), False
+    while has_more and cursor and pages < 20:
+        if cursor in seen:
+            repeated = True
+            break
+        seen.add(cursor)
+        page = api("exa", "GET", f"{base}/{qid}/runs/{raw_rid}",
+                   params={"cursor": cursor, "limit": 100}, timeout=timeout)
+        pout = page.get("output")
+        pout = pout if isinstance(pout, dict) else {}
+        results.extend(pout.get("results") or [])
+        has_more = bool(pout.get("hasMore"))
+        cursor = pout.get("nextCursor")
+        pages += 1
+    if repeated:
+        NOTES.append(f"monitor events: run {rid} returned a repeated cursor; stopped paginating")
+        has_more, cursor = False, None
+    elif has_more:
+        NOTES.append(f"monitor events: run {rid} still has more URL results after {pages} pages")
+    new_out = dict(out)
+    new_out["results"] = results
+    new_out["hasMore"] = has_more
+    new_out["nextCursor"] = cursor
+    return {**run, "output": new_out}
+
+
 def exa_monitor(action, a):
     act = (action or "").lower()
     act = {"runs": "events", "trigger": "run"}.get(act, act)
@@ -363,8 +516,8 @@ def exa_monitor(action, a):
     if act == "create":
         return _monitor_create(a)
     if act == "list":
-        params = {"limit": _limit(a, ("limit", "num"), 50, 100), "cursor": getattr(a, "cursor", None),
-                  "name": getattr(a, "name", None)}
+        params = {"type": "all", "limit": _limit(a, ("limit", "num"), 50, 100),
+                  "cursor": getattr(a, "cursor", None), "name": getattr(a, "name", None)}
         r = api("exa", "GET", base, params=params, timeout=_timeout(a, 60))
         return [_monitor_brief(m) for m in r.get("data") or []]
     if not mid:
@@ -391,6 +544,8 @@ def exa_monitor(action, a):
         if since:
             runs = [x for x in runs if (_ts(x.get("createdAt")) or since) >= since]
             NOTES.append(f"monitor events: runs created since {since.isoformat(timespec='minutes')} (filtered locally)")
+        timeout = _timeout(a, 60)
+        runs = [_full_url_run(base, qid, x, timeout) for x in runs]
         return {"id": raw_id, "status": None, "target": None, "schedule": None,
                 "events": [_run_brief(x) for x in runs]}
     raise ProviderError("unsupported", f"unknown monitor action {action!r} (create, list, get, delete, events, run)")

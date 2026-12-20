@@ -119,21 +119,24 @@ def test_fetch_snapshot_missing_entitlement_is_unsupported(fake_http):
     assert e.value.kind == "unsupported"
 
 
-def test_dynamic_highlights_sets_beta_header_and_forces_highlights(fake_http):
+def test_dynamic_flag_is_only_a_note_and_keeps_content(fake_http):
     fake_http.add("POST", "api.exa.ai/search", {"results": [{"url": "https://a.com", "title": "A", "highlights": ["h"]}]})
     p_exa.exa_search(make_args(query="x", dynamic=True, content="text"))
     call = fake_http.calls[0]
-    assert call["headers"]["Exa-Beta"] == "dynamic-highlights-2026-08-28"
-    assert call["body"]["contents"]["highlights"]["dynamic"] is True
+    assert "Exa-Beta" not in call["headers"]
+    assert call["body"]["contents"] == {"text": {"maxCharacters": 2000}}
+    assert "dynamic highlights are now the default" in _notes()
 
 
-def test_dynamic_highlights_left_off_lite(fake_http):
+def test_dynamic_on_lite_sends_no_beta_header_or_dynamic_field(fake_http):
     fake_http.add("POST", "api.exa.ai/search", {"results": [{"url": "https://a.com", "title": "A", "highlights": ["h"]}]})
     p_exa.exa_search(make_args(query="x", fast=True, dynamic=True))
     call = fake_http.calls[0]
     assert "Exa-Beta" not in call["headers"]
+    assert call["body"]["type"] == "lite"
+    assert call["body"]["contents"] == {"highlights": {"maxCharacters": 600}}
     assert "dynamic" not in call["body"]["contents"]["highlights"]
-    assert "not confirmed on lite" in _notes()
+    assert "dynamic highlights are now the default" in _notes()
 
 
 def test_alt_query_only_for_deep(fake_http):
@@ -277,8 +280,77 @@ def test_cancel_posts_stop(fake_http):
     assert fake_http.calls[0]["method"] == "POST"
 
 
+def test_search_law_restricts_to_legal_path_and_maps_dates(fake_http):
+    fake_http.add("POST", "api.exa.ai/search",
+                  {"results": [{"url": "https://exa.ai/library/legal/opinion/case-1", "title": "Case",
+                                "publishedDate": "2026-03-04", "highlights": ["holding"],
+                                "jurisdiction": "US-CA", "court": "court-of-appeal"}]})
+    res = p_exa.exa_search_law(make_args(query="non-compete", num=5, type="law",
+                                         since=dt.datetime(2026, 1, 1, tzinfo=UTC),
+                                         until=dt.datetime(2026, 6, 1, tzinfo=UTC)))
+    body = fake_http.calls[0]["body"]
+    assert body["includeDomains"] == ["exa.ai/library/legal"]
+    assert body["numResults"] == 5
+    assert body["startPublishedDate"].startswith("2026-01-01")
+    assert body["endPublishedDate"].startswith("2026-06-01")
+    assert body["type"] == "auto"
+    assert res["mode"] == "auto/legal-library"
+    assert res["results"][0] == {"title": "Case", "url": "https://exa.ai/library/legal/opinion/case-1",
+                                 "date": "2026-03-04", "snippet": "holding",
+                                 "extra": "US-CA · court-of-appeal"}
+
+
+def test_search_law_folds_jurisdiction_and_court_into_query_with_note(fake_http):
+    fake_http.add("POST", "api.exa.ai/search", {"results": [{"url": "https://exa.ai/library/legal/opinion/1",
+                                                             "title": "Case"}]})
+    p_exa.exa_search_law(make_args(query="non-compete", jurisdiction="California", court="appeals"))
+    body = fake_http.calls[0]["body"]
+    assert body["query"] == "non-compete jurisdiction California court appeals"
+    assert "jurisdiction" not in body and "court" not in body
+    assert "no jurisdiction or court filter" in _notes()
+
+
+def test_search_law_lite_keeps_legal_path_drops_include_and_clamps_num(fake_http):
+    fake_http.add("POST", "api.exa.ai/search",
+                  {"results": [{"url": "https://exa.ai/library/legal/legislation/act", "title": "Act"}]})
+    res = p_exa.exa_search_law(make_args(query="x", type="law", fast=True, num=150,
+                                         include=["courtlistener.com"]))
+    body = fake_http.calls[0]["body"]
+    assert body["type"] == "lite"
+    assert body["numResults"] == 100
+    assert body["includeDomains"] == ["exa.ai/library/legal"]
+    assert res["mode"] == "lite/legal-library"
+    assert "at most 100" in _notes() and "--include was dropped" in _notes()
+
+
+def test_search_law_empty_raises_empty(fake_http):
+    fake_http.add("POST", "api.exa.ai/search", {"results": []})
+    with pytest.raises(ProviderError) as e:
+        p_exa.exa_search_law(make_args(query="x", type="law"))
+    assert e.value.kind == "empty"
+
+
+def test_search_law_honours_content_none_and_text(fake_http):
+    fake_http.add("POST", "api.exa.ai/search",
+                  {"results": [{"url": "https://exa.ai/library/legal/1", "title": "Case", "highlights": ["h"]}]}, once=True)
+    p_exa.exa_search_law(make_args(query="x", type="law", content="none"))
+    assert "contents" not in fake_http.calls[0]["body"]
+    fake_http.add("POST", "api.exa.ai/search",
+                  {"results": [{"url": "https://exa.ai/library/legal/1", "title": "Case", "text": "body"}]})
+    p_exa.exa_search_law(make_args(query="x", type="law", content="text"))
+    assert fake_http.calls[1]["body"]["contents"] == {"text": {"maxCharacters": 2000}}
+
+
+def test_search_law_deep_uses_deep_default_timeout(fake_http):
+    fake_http.add("POST", "api.exa.ai/search",
+                  {"results": [{"url": "https://exa.ai/library/legal/1", "title": "Case", "highlights": ["h"]}]})
+    p_exa.exa_search_law(make_args(query="x", type="law", deep=True))
+    assert fake_http.calls[0]["timeout"] == 120
+
+
 def test_caps_expose_the_new_ops():
     assert p_exa.CAPS["search_podcasts"] is p_exa.exa_search_podcasts
+    assert p_exa.CAPS["search_law"] is p_exa.exa_search_law
     assert p_exa.CAPS["places"] is p_exa.exa_places
     assert p_exa.CAPS["search_as_of"] is p_exa.exa_search
     assert p_exa.CANCEL["exa-research"] is p_exa.cancel_exa_research

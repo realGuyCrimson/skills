@@ -13,16 +13,22 @@ Cost model (context.dev credits, from docs.context.dev/account/credits):
 `key_metadata.credits_consumed` in a response tells what a call actually cost; it is folded into `mode`.
 KEYLESS uses the anonymous s.context.dev / r.context.dev shortcuts whenever the key is missing or the account is
 paused for credits (core.run_chain picks it); those requests are rate-limited and never billed.
+price.context.dev is a free keyless geo-pricing tool (default 14 countries; more countries or X-No-Cache need the key).
 """
 
 
 from __future__ import annotations
+
+import ipaddress
+import math
 
 from .core import *  # noqa: F401,F403
 
 
 CTX_KEYLESS_SEARCH = "https://s.context.dev"  # keyless search shortcut: GET <host>/<query>
 CTX_KEYLESS_READ = "https://r.context.dev"    # keyless reader shortcut: GET <host>/<url>
+CTX_PRICE = "https://price.context.dev/"      # free/keyless geo-pricing comparison; >14 countries or fresh need a key
+CTX_PRICE_KEYLESS_COUNTRIES = 14
 
 DAY_MS = 86_400_000
 CTX_ULTRA_USD = 0.30  # rough upper cost of a 100-credit ultra answer; fast is 10 credits
@@ -451,6 +457,175 @@ def context_research(a):
     return {"text": None, "structured": r["json_content"], "grounding": r.get("sources"), "partial": r.get("partial")}
 
 
+def _price_url(raw):
+    """Require a public http(s) URL without credentials (the service also rejects non-public targets)."""
+    s = str(raw or "").strip()
+    if not s:
+        raise ProviderError("unsupported", "price needs a public http(s) URL")
+    if "://" not in s:
+        s = "https://" + s
+    try:
+        u = urllib.parse.urlsplit(s)
+        host = u.hostname
+    except ValueError:
+        raise ProviderError("unsupported", f"price: invalid URL {raw!r}")
+    if u.scheme.lower() not in ("http", "https") or not host:
+        raise ProviderError("unsupported", "price needs a public http(s) URL")
+    if u.username is not None or u.password is not None:
+        raise ProviderError("unsupported", "price URL must not contain credentials")
+    if any(c.isspace() for c in s):
+        raise ProviderError("unsupported", "price: invalid URL")
+    h = host.lower().rstrip(".")
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        if h == "localhost" or h.endswith(".localhost") or "." not in h:
+            raise ProviderError("unsupported", "price needs a public http(s) URL")
+    else:
+        if not ip.is_global:
+            raise ProviderError("unsupported", "price needs a public http(s) URL")
+    return s
+
+
+def _price_usd(v):
+    """A finite numeric USD value; bool, NaN, infinite and non-numeric values are unknown (None)."""
+    if isinstance(v, bool):
+        return None
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return None
+    return n if math.isfinite(n) else None
+
+
+def _price_countries(v):
+    """Normalise a list of 2-letter country codes (comma string accepted); reject anything else."""
+    if v is None:
+        return []
+    if isinstance(v, str):
+        vals = [x.strip() for x in v.split(",") if x.strip()]
+    elif isinstance(v, (list, tuple, set)):
+        vals = [str(x).strip() for x in v if str(x).strip()]
+    else:
+        raise ProviderError("unsupported", "price: countries must be a list of 2-letter codes like us,gb")
+    out = []
+    for c in vals:
+        cc = c.lower()
+        if not re.fullmatch(r"[a-z]{2}", cc):
+            raise ProviderError("unsupported", f"price: invalid country code {c!r}; use 2-letter codes like us,gb")
+        if cc not in out:
+            out.append(cc)
+    return out
+
+
+def context_price(a):
+    """`ws find price <url>`: price.context.dev keyless geo-pricing comparison, one result per plan.
+
+    Free without CONTEXT_DEV_API_KEY for the default 14 countries (or up to 14 chosen ones). More than 14 countries
+    or a fresh (X-No-Cache) comparison sends the key and needs it; a key problem surfaces as its own error kind.
+    Cached comparisons can be up to 48 h old and the USD figures use saved approximate FX rates.
+    """
+    target = _price_url(a.url)
+    countries = _price_countries(getattr(a, "countries", None))
+    fresh = bool(getattr(a, "fresh", None))
+    reasons = []
+    if len(countries) > CTX_PRICE_KEYLESS_COUNTRIES:
+        reasons.append(f"{len(countries)} countries (keyless allows {CTX_PRICE_KEYLESS_COUNTRIES})")
+    if fresh:
+        reasons.append("a fresh comparison (X-No-Cache)")
+    need_key = bool(reasons)
+    if need_key and not has_key("context"):
+        raise ProviderError("nokey", "context price needs CONTEXT_DEV_API_KEY for " + " and ".join(reasons))
+    if need_key:
+        rec = is_paused("context", "price")
+        if rec:
+            raise ProviderError("exhausted", f"context is paused for credits until {rec['until']}")
+
+    headers = {}
+    if countries:
+        headers["X-Countries"] = ",".join(countries)
+    if fresh:
+        headers["X-No-Cache"] = "true"
+    params = {"url": target, "format": "json"}
+    timeout = getattr(a, "timeout", None) or 90
+    if need_key:
+        NOTES.append("context price: keyed calls send CONTEXT_DEV_API_KEY; credit use for keyed price calls "
+                     "is not documented")
+        r = api("context", "GET", CTX_PRICE, params=params, headers=headers, timeout=timeout)
+    else:
+        try:
+            r = http_json("GET", CTX_PRICE, params=params, headers=headers, timeout=timeout)
+        except ProviderError as e:
+            if e.kind == "exhausted":
+                e.keyless = True  # no key was sent: a credit error must not pause the keyed account
+            raise
+
+    data = r.get("data") if isinstance(r, dict) else None
+    if not isinstance(data, dict):
+        raise ProviderError("empty", "price: no comparison data returned")
+    verdict = str(data.get("verdict") or "").strip()
+    plans = data.get("plans")
+    if not isinstance(plans, list) or not plans:
+        if verdict == "insufficient_data":
+            raise ProviderError("empty", "price: insufficient data (no prices found for this page)")
+        raise ProviderError("empty", "price: no plans found on this page")
+    page_url = data.get("url") or target
+    ranked = []
+    any_priced = False
+    for idx, p in enumerate(plans):
+        if not isinstance(p, dict):
+            continue
+        prices = p.get("prices") if isinstance(p.get("prices"), dict) else {}
+        rows = []
+        for cc, x in prices.items():
+            if not isinstance(x, dict):
+                continue
+            usd_num = _price_usd(x.get("usd"))
+            local = x.get("formatted") or " ".join(
+                str(v) for v in (x.get("amount"), x.get("currency")) if v not in (None, ""))
+            if usd_num is None and x.get("amount") in (None, "") and not x.get("formatted"):
+                continue  # an entry with no price at all is not a priced row
+            rows.append((usd_num, str(cc).lower(), local, x))
+        if rows:
+            any_priced = True
+        rows.sort(key=lambda t: (t[0] is None, t[0] if t[0] is not None else 0.0, t[1]))  # cheapest first, unknown last
+        name = str(p.get("plan") or p.get("name") or "").strip() or "(unnamed plan)"
+        period = str(p.get("period") or "").strip()
+        parts = []
+        for usd_num, cc, local, x in rows:
+            bit = f"{cc.upper()}: {local}"
+            if usd_num is not None:
+                bit += f" (USD {usd_num:.2f})"
+            parts.append(bit)
+        result = {"title": name, "url": page_url, "snippet": " · ".join(parts) or "no local prices"}
+        if rows:
+            cheapest = rows[0][3]
+            if cheapest.get("amount") not in (None, ""):
+                result["price"] = cheapest.get("amount")
+            if cheapest.get("currency"):
+                result["currency"] = cheapest.get("currency")
+        extra_bits = [period] if period else []
+        if rows and str(p.get("cheapestCountry") or "").strip():
+            extra_bits.append("cheapest " + str(p["cheapestCountry"]).lower())
+        ratio = p.get("spreadRatio")
+        if ratio not in (None, ""):
+            extra_bits.append(f"{ratio}x spread")
+        if extra_bits:
+            result["extra"] = " · ".join(extra_bits)
+        ranked.append((rows[0][0] if rows and rows[0][0] is not None else float("inf"), idx, result))
+    if not any_priced:
+        if verdict == "insufficient_data":
+            raise ProviderError("empty", "price: insufficient data (no prices found for this page)")
+        raise ProviderError("empty", "price: no prices found on this page")
+    ranked.sort(key=lambda t: (t[0], t[1]))
+    results = [r for _, _, r in ranked]
+    if verdict == "insufficient_data":
+        NOTES.append("price: verdict insufficient_data — one country or too few plans cannot be compared; "
+                     "showing the prices found")
+    NOTES.append("price comparisons can be cached up to 48 h old and USD values are approximate (saved FX rates)")
+    return {"results": results, "mode": verdict or "unknown"}
+
+
 def context_keyless_search(a):
     """Anonymous search via s.context.dev: title/url/description only, rate-limited, never billed."""
     if getattr(a, "type", "web") not in ("web", "news", "papers"):
@@ -518,6 +693,7 @@ CAPS = {
     "map": context_map,
     "crawl": context_crawl,
     "research": context_research,
+    "price": context_price,
 }
 
 
@@ -555,4 +731,4 @@ def usage():
 
 
 # adapters used instead of the keyed ones when the key is missing or the account is out of credits
-KEYLESS = {"search": context_keyless_search, "fetch": context_keyless_fetch}
+KEYLESS = {"search": context_keyless_search, "fetch": context_keyless_fetch, "price": context_price}

@@ -4,6 +4,7 @@ CAPS maps a pro op name to its adapter; wintel/registry.py builds the tables. Se
 """
 from __future__ import annotations
 
+import math
 import mimetypes
 import uuid
 
@@ -112,6 +113,60 @@ def _payload_list(d) -> list:
 
 # ---------------------------------------------------------------- extract / brand
 
+# Firecrawl provider-routed URLs (https://docs.firecrawl.dev/billing#provider-routed-urls): third-party providers
+# answer these URLs and bill their published credits in place of the 1-credit scrape base. Values are the
+# documented upper bounds (Data Legion premium for LinkedIn, fallback provider for Instagram, transcript for TikTok).
+FC_JSON_SURCHARGE_CREDITS = 4  # json format still adds 4 credits on routed URLs
+
+_FC_ROUTED_CREDITS = {"linkedin_profile": 40, "linkedin_company": 40, "linkedin_post": 2,
+                      "instagram": 21, "tiktok": 30, "x": 5}
+
+
+def _host_is(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
+
+
+def firecrawl_routed_url(url):
+    """(label, upper_bound_credits) when Firecrawl answers `url` through a provider-routed path, else None."""
+    raw = str(url or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = "https://" + raw
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https"):
+        return None
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host:
+        return None
+    path = (parts.path or "").lower()
+    if _host_is(host, "linkedin.com"):
+        if path.startswith("/in/"):
+            return "LinkedIn profile", _FC_ROUTED_CREDITS["linkedin_profile"]
+        if path.startswith("/company/"):
+            return "LinkedIn company page", _FC_ROUTED_CREDITS["linkedin_company"]
+        if path.startswith(("/posts/", "/pulse/", "/feed/update/")):
+            return "LinkedIn post", _FC_ROUTED_CREDITS["linkedin_post"]
+        return None
+    if _host_is(host, "instagram.com"):
+        return "Instagram", _FC_ROUTED_CREDITS["instagram"]
+    if _host_is(host, "tiktok.com"):
+        return "TikTok video", _FC_ROUTED_CREDITS["tiktok"]
+    if _host_is(host, "x.com") or _host_is(host, "twitter.com"):
+        return "X/Twitter post or profile", _FC_ROUTED_CREDITS["x"]
+    return None
+
+
+def firecrawl_routed_note(url: str, routed) -> str:
+    label, upper = routed
+    total = upper + FC_JSON_SURCHARGE_CREDITS
+    return (f"Firecrawl provider-routed URL {url}: {label} bills up to {upper} credits (upper bound) "
+            f"+ {FC_JSON_SURCHARGE_CREDITS} for the json format = {total} credits, not the 1-credit scrape base")
+
+
 def _extract_format(a):
     fmt = {"type": "json"}
     schema = getattr(a, "schema", None)
@@ -126,11 +181,24 @@ def _extract_format(a):
 
 
 def firecrawl_extract(url, a):
+    routed = firecrawl_routed_url(url)
+    zdr = bool(getattr(a, "zdr", False))
+    redact = getattr(a, "redact_pii", None)
+    if routed and (zdr or redact):
+        flags = []
+        if zdr:
+            flags.append("zeroDataRetention (--zdr)")
+        if redact:
+            flags.append("redactPII (--redact-pii)")
+        raise ProviderError("unsupported",
+                            f"Firecrawl rejects {' and '.join(flags)} on provider-routed URL {url} ({routed[0]}); "
+                            "provider-routed URLs cannot use zeroDataRetention or redactPII")
+    if routed:
+        NOTES.append(firecrawl_routed_note(url, routed))
     body = {"url": url, "formats": [_extract_format(a)], "onlyMainContent": False}
-    if getattr(a, "zdr", False):
+    if zdr:
         body["zeroDataRetention"] = True
         NOTES.append("Firecrawl zeroDataRetention adds 1 credit/page")
-    redact = getattr(a, "redact_pii", None)
     if redact:
         body["redactPII"] = redact if isinstance(redact, dict) else True
         NOTES.append("Firecrawl redactPII adds 4 credits/page (4 more per extra PDF page)")
@@ -212,8 +280,8 @@ def _credit_rate() -> float:
     try:
         rate = float(cfg("WS_FIRECRAWL_USD_PER_CREDIT", "0.005"))
     except (TypeError, ValueError):
-        rate = 0.005
-    return rate if rate > 0 else 0.005
+        return 0.005
+    return rate if math.isfinite(rate) and rate > 0 else 0.005
 
 
 def _pdf_page_budget(a, requested):

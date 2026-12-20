@@ -280,12 +280,294 @@ def test_usage_returns_empty_when_unsupported(fake_http):
 
 
 def test_keyless_table_covers_search_and_fetch():
-    assert set(p_context.KEYLESS) == {"search", "fetch"}
-    assert set(p_context.CAPS) >= {"search", "fetch", "answer", "map", "crawl", "research"}
+    assert set(p_context.KEYLESS) == {"search", "fetch", "price"}
+    assert set(p_context.CAPS) >= {"search", "fetch", "answer", "map", "crawl", "research", "price"}
 
 
 def test_registry_exposes_context_keyless_adapters():
     from wscore import registry
     assert registry.KEYLESS_OPS["search"]["context"] is p_context.context_keyless_search
     assert registry.KEYLESS_OPS["fetch"]["context"] is p_context.context_keyless_fetch
+    assert registry.KEYLESS_OPS["price"]["context"] is p_context.context_price
+    assert registry.OPS["price"]["context"] is p_context.context_price
     assert registry.USAGE["context"] is p_context.usage
+
+
+def _no_context_key(monkeypatch):
+    monkeypatch.setitem(core.ENV, "CONTEXT_DEV_API_KEY", "")
+    monkeypatch.delenv("CONTEXT_DEV_API_KEY", raising=False)
+
+
+PRICE_RESPONSE = {
+    "code": 200, "status": 20000,
+    "data": {
+        "url": "https://www.context.dev/pricing", "title": "Context.dev", "verdict": "uniform",
+        "headline": {"plan": "Starter", "period": "month",
+                     "prices": {"us": {"amount": 30, "currency": "USD", "formatted": "$30/mo", "usd": 30}}},
+        "plans": [{"plan": "Starter", "period": "month", "spreadRatio": 1, "cheapestCountry": "us",
+                   "highestCountry": "gb",
+                   "prices": {"us": {"amount": 30, "currency": "USD", "formatted": "$30/mo", "usd": 30},
+                              "gb": {"amount": 30, "currency": "USD", "formatted": "$30/mo", "usd": 30}}}],
+        "countries": [{"country": "us", "countryName": "United States", "status": "priced"}],
+        "fxNote": "Approximate USD conversions using ExchangeRate-API rates from 19 Dec 2026.",
+    },
+}
+
+
+def test_price_keyless_default_without_key_has_no_auth(fake_http, monkeypatch):
+    core.NOTES.clear()
+    _no_context_key(monkeypatch)
+    fake_http.add("GET", "price.context.dev", PRICE_RESPONSE)
+    res = p_context.context_price(make_args(url="https://www.context.dev/pricing"))
+    call = fake_http.calls[0]
+    assert call["url"] == "https://price.context.dev/"
+    assert call["params"] == {"url": "https://www.context.dev/pricing", "format": "json"}
+    assert "Authorization" not in call["headers"]
+    assert "X-Countries" not in call["headers"]
+    assert "X-No-Cache" not in call["headers"]
+    assert res["mode"] == "uniform"
+    row = res["results"][0]
+    assert row["title"] == "Starter"
+    assert row["url"] == "https://www.context.dev/pricing"
+    assert row["price"] == 30 and row["currency"] == "USD"
+    assert row["snippet"] == "GB: $30/mo (USD 30.00) · US: $30/mo (USD 30.00)"
+    assert any("48 h" in n and "approximate" in n for n in core.NOTES)
+
+
+def test_price_sorts_plans_and_countries_cheapest_first_without_sending_key(fake_http):
+    data = {
+        "code": 200, "status": 20000,
+        "data": {
+            "url": "https://www.context.dev/pricing", "verdict": "geo_priced",
+            "plans": [
+                {"plan": "Pro", "period": "month", "spreadRatio": 5, "cheapestCountry": "jp",
+                 "prices": {"us": {"amount": 30, "currency": "USD", "formatted": "$30/mo", "usd": 30},
+                            "jp": {"amount": 900, "currency": "JPY", "formatted": "¥900/mo", "usd": 6}}},
+                {"plan": "Basic", "period": "month", "spreadRatio": 1.11, "cheapestCountry": "gb",
+                 "prices": {"us": {"amount": 5, "currency": "USD", "formatted": "$5/mo", "usd": 5},
+                            "gb": {"amount": 4, "currency": "GBP", "formatted": "£4/mo", "usd": 4.5}}},
+            ],
+        },
+    }
+    fake_http.add("GET", "price.context.dev", data)
+    res = p_context.context_price(make_args(url="https://www.context.dev/pricing",
+                                             countries=["US", "gb", "jp"]))
+    call = fake_http.calls[0]
+    assert call["headers"]["X-Countries"] == "us,gb,jp"
+    assert "Authorization" not in call["headers"]  # 14 or fewer countries stay keyless even with a key set
+    assert [r["title"] for r in res["results"]] == ["Basic", "Pro"]
+    basic, pro = res["results"]
+    assert basic["snippet"] == "GB: £4/mo (USD 4.50) · US: $5/mo (USD 5.00)"
+    assert (basic["price"], basic["currency"]) == (4, "GBP")
+    assert "cheapest gb" in basic["extra"]
+    assert pro["snippet"] == "JP: ¥900/mo (USD 6.00) · US: $30/mo (USD 30.00)"
+    assert (pro["price"], pro["currency"]) == (900, "JPY")
+    assert res["mode"] == "geo_priced"
+
+
+def test_price_over_14_countries_needs_a_key(fake_http, monkeypatch):
+    _no_context_key(monkeypatch)
+    countries = ["us", "gb", "de", "fr", "it", "es", "nl", "be", "at", "ch", "se", "no", "dk", "fi", "pl"]
+    with pytest.raises(core.ProviderError) as e:
+        p_context.context_price(make_args(url="https://www.context.dev/pricing", countries=countries))
+    assert e.value.kind == "nokey"
+    assert "15 countries" in e.value.msg
+    assert fake_http.calls == []
+
+
+def test_price_over_14_countries_with_key_sends_auth(fake_http):
+    countries = ["us", "gb", "de", "fr", "it", "es", "nl", "be", "at", "ch", "se", "no", "dk", "fi", "pl"]
+    fake_http.add("GET", "price.context.dev", PRICE_RESPONSE)
+    p_context.context_price(make_args(url="https://www.context.dev/pricing", countries=countries))
+    call = fake_http.calls[0]
+    assert call["headers"]["X-Countries"] == ",".join(countries)
+    assert call["headers"]["Authorization"] == "Bearer test-key"
+
+
+def test_price_14_countries_stays_keyless(fake_http):
+    countries = ["us", "gb", "de", "fr", "it", "es", "nl", "be", "at", "ch", "se", "no", "dk", "fi"]
+    fake_http.add("GET", "price.context.dev", PRICE_RESPONSE)
+    p_context.context_price(make_args(url="https://www.context.dev/pricing", countries=countries))
+    call = fake_http.calls[0]
+    assert call["headers"]["X-Countries"] == ",".join(countries)
+    assert "Authorization" not in call["headers"]
+
+
+def test_price_fresh_without_key_is_refused(fake_http, monkeypatch):
+    _no_context_key(monkeypatch)
+    with pytest.raises(core.ProviderError) as e:
+        p_context.context_price(make_args(url="https://www.context.dev/pricing", fresh=True))
+    assert e.value.kind == "nokey"
+    assert fake_http.calls == []
+
+
+def test_price_fresh_with_key_sends_no_cache_and_auth(fake_http):
+    fake_http.add("GET", "price.context.dev", PRICE_RESPONSE)
+    p_context.context_price(make_args(url="https://www.context.dev/pricing", fresh=True))
+    call = fake_http.calls[0]
+    assert call["headers"]["X-No-Cache"] == "true"
+    assert call["headers"]["Authorization"] == "Bearer test-key"
+
+
+def test_price_insufficient_data_is_empty(fake_http):
+    fake_http.add("GET", "price.context.dev", {
+        "code": 200, "status": 20000,
+        "data": {"url": "https://example.com/", "verdict": "insufficient_data", "headline": None,
+                 "plans": [], "countries": [{"country": "us", "status": "unavailable",
+                                             "reason": "no_price_found"}]}})
+    with pytest.raises(core.ProviderError) as e:
+        p_context.context_price(make_args(url="https://example.com/", countries=["us"]))
+    assert e.value.kind == "empty"
+
+
+def test_price_no_plans_is_empty(fake_http):
+    fake_http.add("GET", "price.context.dev", {
+        "code": 200, "status": 20000,
+        "data": {"url": "https://www.context.dev/pricing", "verdict": "uniform", "plans": []}})
+    with pytest.raises(core.ProviderError) as e:
+        p_context.context_price(make_args(url="https://www.context.dev/pricing"))
+    assert e.value.kind == "empty"
+
+
+def test_price_http_error_propagates(fake_http):
+    fake_http.add("GET", "price.context.dev", core.ProviderError("http", "HTTP 500: upstream failed", 500))
+    with pytest.raises(core.ProviderError) as e:
+        p_context.context_price(make_args(url="https://www.context.dev/pricing"))
+    assert e.value.kind == "http"
+    assert e.value.status == 500
+    assert "upstream failed" in e.value.msg
+
+
+def test_price_key_problem_is_reported_as_auth(fake_http):
+    fake_http.add("GET", "price.context.dev",
+                  core.ProviderError("auth", "NOT_FOUND | API key not found", 401))
+    with pytest.raises(core.ProviderError) as e:
+        p_context.context_price(make_args(url="https://www.context.dev/pricing", fresh=True))
+    assert e.value.kind == "auth"
+    assert e.value.status == 401
+
+
+@pytest.mark.parametrize("url", [
+    "ftp://example.com/pricing",
+    "file:///etc/passwd",
+    "http://localhost/pricing",
+    "http://127.0.0.1/pricing",
+    "http://[::1]/pricing",
+    "http://user:pass@example.com/pricing",
+    "javascript:alert(1)",
+    "",
+])
+def test_price_rejects_non_public_http_urls(fake_http, url):
+    with pytest.raises(core.ProviderError) as e:
+        p_context.context_price(make_args(url=url))
+    assert e.value.kind == "unsupported"
+    assert fake_http.calls == []
+
+
+@pytest.mark.parametrize("countries", [["usa"], ["u"], ["us", "12"], "all"])
+def test_price_rejects_invalid_country_codes(fake_http, countries):
+    with pytest.raises(core.ProviderError) as e:
+        p_context.context_price(make_args(url="https://www.context.dev/pricing", countries=countries))
+    assert e.value.kind == "unsupported"
+    assert fake_http.calls == []
+
+
+def test_price_paused_context_key_is_exhausted_without_a_request(fake_http):
+    core.mark_exhausted("context", "out of credits")
+    with pytest.raises(core.ProviderError) as e:
+        p_context.context_price(make_args(url="https://www.context.dev/pricing", fresh=True))
+    assert e.value.kind == "exhausted"
+    assert fake_http.calls == []
+
+
+def test_price_paused_context_key_over_14_countries_makes_no_request(fake_http):
+    core.mark_exhausted("context", "out of credits")
+    countries = ["us", "gb", "de", "fr", "it", "es", "nl", "be", "at", "ch", "se", "no", "dk", "fi", "pl"]
+    with pytest.raises(core.ProviderError) as e:
+        p_context.context_price(make_args(url="https://www.context.dev/pricing", countries=countries))
+    assert e.value.kind == "exhausted"
+    assert fake_http.calls == []
+
+
+def test_price_keyed_call_notes_undocumented_credits(fake_http):
+    core.NOTES.clear()
+    fake_http.add("GET", "price.context.dev", PRICE_RESPONSE)
+    p_context.context_price(make_args(url="https://www.context.dev/pricing", fresh=True))
+    assert any("not documented" in n and "credit" in n.lower() for n in core.NOTES)
+
+
+def test_price_keyless_call_adds_no_undocumented_credit_note(fake_http):
+    core.NOTES.clear()
+    fake_http.add("GET", "price.context.dev", PRICE_RESPONSE)
+    p_context.context_price(make_args(url="https://www.context.dev/pricing"))
+    assert not any("not documented" in n for n in core.NOTES)
+
+
+def test_price_rejects_bool_nan_and_infinite_usd(fake_http):
+    fake_http.add("GET", "price.context.dev", {
+        "code": 200, "status": 20000,
+        "data": {
+            "url": "https://www.context.dev/pricing", "verdict": "uniform",
+            "plans": [
+                {"plan": "Weird", "period": "month", "spreadRatio": 1, "prices": {
+                    "us": {"amount": 5, "currency": "USD", "formatted": "$5", "usd": True},
+                    "gb": {"amount": 4, "currency": "GBP", "formatted": "£4", "usd": float("nan")},
+                    "de": {"amount": 3, "currency": "EUR", "formatted": "€3", "usd": float("inf")}}},
+                {"plan": "Real", "period": "month", "spreadRatio": 1, "prices": {
+                    "us": {"amount": 7, "currency": "USD", "formatted": "$7", "usd": 7}}},
+            ],
+        },
+    })
+    res = p_context.context_price(make_args(url="https://www.context.dev/pricing"))
+    assert [r["title"] for r in res["results"]] == ["Real", "Weird"]
+    weird = res["results"][1]
+    assert weird["snippet"] == "DE: €3 · GB: £4 · US: $5"
+    assert "USD" not in weird["snippet"]
+    assert "Real" in res["results"][0]["title"] and "USD 7.00" in res["results"][0]["snippet"]
+
+
+def test_price_insufficient_data_keeps_priced_plans_and_notes(fake_http):
+    core.NOTES.clear()
+    fake_http.add("GET", "price.context.dev", {
+        "code": 200, "status": 20000,
+        "data": {
+            "url": "https://www.notion.com/pricing", "title": "Notion",
+            "verdict": "insufficient_data", "headline": None,
+            "plans": [{"plan": "Plus", "period": "month", "spreadRatio": None, "prices": {
+                "gb": {"amount": 8.5, "currency": "GBP", "formatted": "£8.50/mo", "usd": 10.86}}}],
+            "countries": [{"country": "gb", "status": "priced"}],
+        },
+    })
+    res = p_context.context_price(make_args(url="https://www.notion.com/pricing", countries=["gb"]))
+    assert res["mode"] == "insufficient_data"
+    assert [r["title"] for r in res["results"]] == ["Plus"]
+    assert (res["results"][0]["price"], res["results"][0]["currency"]) == (8.5, "GBP")
+    assert "GB: £8.50/mo (USD 10.86)" in res["results"][0]["snippet"]
+    assert any("insufficient_data" in n and "cannot be compared" in n for n in core.NOTES)
+
+
+def test_price_insufficient_data_with_nothing_priced_is_empty(fake_http):
+    fake_http.add("GET", "price.context.dev", {
+        "code": 200, "status": 20000,
+        "data": {"url": "https://example.com/", "verdict": "insufficient_data",
+                 "plans": [{"plan": "Plus", "period": "month", "prices": {}}], "countries": []}})
+    with pytest.raises(core.ProviderError) as e:
+        p_context.context_price(make_args(url="https://example.com/"))
+    assert e.value.kind == "empty"
+
+
+def test_price_keyless_credit_error_does_not_pause_context(fake_http):
+    fake_http.add("GET", "price.context.dev", core.ProviderError("exhausted", "payment required", 402))
+    with pytest.raises(core.AllFailed) as e:
+        core.run_chain("price", ["context"], {"context": p_context.context_price},
+                       lambda p, fn: fn(make_args(url="https://www.context.dev/pricing")))
+    assert e.value.attempts[0][1] == "exhausted"
+    assert core.paused("context") is None
+
+
+def test_price_keyed_credit_error_still_pauses_context(fake_http):
+    fake_http.add("GET", "price.context.dev", core.ProviderError("exhausted", "payment required", 402))
+    with pytest.raises(core.AllFailed):
+        core.run_chain("price", ["context"], {"context": p_context.context_price},
+                       lambda p, fn: fn(make_args(url="https://www.context.dev/pricing", fresh=True)))
+    assert core.paused("context") is not None

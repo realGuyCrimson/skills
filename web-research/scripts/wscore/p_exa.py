@@ -11,9 +11,6 @@ from .core import *  # noqa: F401,F403
 
 EU_BASE = "https://api.eu.exa.ai"
 
-DYNAMIC_BETA = "Exa-Beta"
-DYNAMIC_BETA_VALUE = "dynamic-highlights-2026-08-28"
-
 SNAPSHOT_RE = re.compile(r"snapshot", re.I)
 
 
@@ -97,6 +94,8 @@ def _snapshot_failed(e, what):
 def _build_search(a, query, category=None, content=None):
     """Build the /search body. Returns (body, headers)."""
     dynamic = bool(getattr(a, "dynamic", False))
+    if dynamic:
+        NOTES.append("exa: dynamic highlights are now the default; --dynamic no longer changes the request")
     t = "deep" if getattr(a, "deep", False) else ("lite" if getattr(a, "fast", False) else "auto")
     schema = getattr(a, "schema", None)
     if schema and t == "lite":
@@ -106,8 +105,6 @@ def _build_search(a, query, category=None, content=None):
     if snap and t == "deep":
         t = "auto"
         NOTES.append("exa: snapshotAsOf is not supported on deep search; used auto")
-    if dynamic and t != "lite":
-        content = "highlights"
 
     body = {"query": query, "numResults": getattr(a, "num", None) or 8, "type": t}
     if category:
@@ -122,11 +119,6 @@ def _build_search(a, query, category=None, content=None):
         chars = getattr(a, "snippet_chars", None)
         if chars:
             hl["maxCharacters"] = int(chars)
-        if dynamic:
-            if t == "lite":
-                NOTES.append("exa: dynamic highlights is not confirmed on lite; run without --fast to use it")
-            else:
-                hl["dynamic"] = True
         contents["highlights"] = hl or True
 
     max_age = getattr(a, "max_age_hours", None)
@@ -175,8 +167,7 @@ def _build_search(a, query, category=None, content=None):
     if schema:
         body["outputSchema"] = schema
 
-    headers = {DYNAMIC_BETA: DYNAMIC_BETA_VALUE} if dynamic and t != "lite" else None
-    return body, headers
+    return body, None
 
 
 def _post_search(body, headers, timeout, snapshot):
@@ -244,6 +235,41 @@ def exa_search_podcasts(a):
     if not results:
         raise ProviderError("empty", "0 results")
     return {"results": results, "mode": "podcasts"}
+
+
+def exa_search_law(a):
+    """Exa Library legal collections: normal /search restricted to exa.ai/library/legal paths."""
+    query = (getattr(a, "query", "") or "").strip()
+    jur = getattr(a, "jurisdiction", None)
+    court = getattr(a, "court", None)
+    if jur or court:
+        terms = []
+        if jur:
+            terms.append(f"jurisdiction {jur}")
+        if court:
+            terms.append(f"court {court}")
+        query = f"{query} {' '.join(terms)}".strip()
+        NOTES.append("exa: /search has no jurisdiction or court filter; jurisdiction/court was added to the query text")
+    body, headers = _build_search(a, query)
+    body["includeDomains"] = ["exa.ai/library/legal"]
+    if _domains(getattr(a, "include", None)):
+        NOTES.append("exa: search_law is restricted to Exa Library legal paths; --include was dropped")
+    if body.get("numResults", 8) > 100:
+        NOTES.append("exa: /search returns at most 100 results per call")
+        body["numResults"] = 100
+    r = _post_search(body, headers, getattr(a, "timeout", None) or (120 if getattr(a, "deep", False) else 30),
+                      bool(_snapshot_as_of(a)))
+    _collect_notes(r)
+    results = []
+    for x in r.get("results") or []:
+        extra = " · ".join(str(x[k]) for k in ("jurisdiction", "court", "courtType") if x.get(k))
+        results.append({"title": x.get("title") or "", "url": x.get("url") or "",
+                        "date": x.get("publishedDate") or "",
+                        "snippet": snip(x.get("highlights"), x.get("text"), x.get("summary")), "extra": extra})
+    results = _cap(results, getattr(a, "num", None) or 8)
+    if not results:
+        raise ProviderError("empty", "0 results in legal library")
+    return {"results": results, "mode": body["type"] + "/legal-library"}
 
 
 def _dicts(o, depth=0):
@@ -488,6 +514,7 @@ CAPS = {
     "search": exa_search,
     "search_as_of": exa_search,  # DEFAULT_CHAINS["search_as_of"]: exa_search sends contents.snapshotAsOf
     "search_podcasts": exa_search_podcasts,
+    "search_law": exa_search_law,
     "places": exa_places,
     "fetch": exa_fetch,
     "similar": exa_similar,

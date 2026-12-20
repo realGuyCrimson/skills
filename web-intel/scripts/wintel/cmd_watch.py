@@ -70,6 +70,28 @@ def _monitor_route(mid, a):
     return prefer[0], raw
 
 
+def _monitor_create_order(a) -> list:
+    """Validate URL targets and keep whitespace-separated multi-URL targets on Exa only."""
+    target = str(getattr(a, "target", None) or "").strip()
+    order = build_order("monitor", a.provider, a.only)
+    tokens = target.split()
+    flags = [t.lower().startswith(("http://", "https://")) for t in tokens]
+    if any(flags):
+        if not all(flags):
+            die("monitor create target mixes URLs and words; pass only whitespace-separated http(s) URLs "
+                "for an Exa URL monitor, or a plain search query for a search monitor")
+        if len(tokens) > 1:
+            if "exa" not in order:
+                die("monitor create: several whitespace-separated URLs are only supported by Exa, "
+                    "but Exa is excluded from the provider order; use -p exa (and drop --only from other providers)")
+            why = unavailable_reason("exa", "monitor")
+            if why:
+                die(f"monitor create: several whitespace-separated URLs need Exa, but Exa is unavailable "
+                    f"({why[1]})")
+            return ["exa"]
+    return order
+
+
 def cmd_monitor(a):
     action = (a.action or "").lower()
     if getattr(a, "live", False):
@@ -80,7 +102,8 @@ def cmd_monitor(a):
         die("monitor create needs --target (a URL or a search query)")
 
     if action in ("create", "list"):
-        p, res, attempts, secs = run_op("monitor", a, lambda _, fn: fn(action, a))
+        order = _monitor_create_order(a) if action == "create" else None
+        p, res, attempts, secs = run_op("monitor", a, lambda _, fn: fn(action, a), order=order)
         res = _prefixed(p, res)
         if action == "create" and isinstance(res, dict) and res.get("id"):
             NOTES.append(f"monitor id {res['id']} is provider-scoped; use it as-is with get/delete/events/run")
@@ -134,13 +157,15 @@ def register(sub, common):
     m = sub.add_parser("monitor", parents=[common],
                        help="change monitoring: create/list/get/delete/events/run (ids are provider-scoped)")
     m.add_argument("action", choices=["create", "list", "get", "delete", "events", "run"])
-    m.add_argument("--target", help="what to watch: a page URL or a search query")
+    m.add_argument("--target", help="what to watch: a page URL, whitespace-separated URLs (Exa URL monitors: "
+                                    "up to 100), or a search query")
     m.add_argument("--schedule", help="when to check: cron, 'hourly', 'daily' or 'every 6 hours'")
     m.add_argument("--timezone", help="time zone for a cron schedule (default UTC)")
-    m.add_argument("--goal", help="what counts as a change, in words")
+    m.add_argument("--goal", help="what counts as a change, in words (Exa URL monitors: instructions, up to 4096 chars)")
     m.add_argument("--judge", action=argparse.BooleanOptionalAction, default=None,
                    help="judge whether changed pages are meaningful (--no-judge to disable)")
-    m.add_argument("--webhook", metavar="URL", help="deliver events to this webhook")
+    m.add_argument("--webhook", metavar="URL",
+                   help="deliver events to this webhook (required for Exa URL monitors; public HTTPS)")
     m.add_argument("--email", help="email recipients for change notices, comma-separated")
     m.add_argument("--min-importance", dest="min_importance", choices=["regular", "notable", "major"],
                    help="lowest importance to deliver")

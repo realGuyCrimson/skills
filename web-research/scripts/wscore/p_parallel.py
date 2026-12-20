@@ -22,12 +22,14 @@ FLIGHT_SORTS = ("best", "price", "duration", "departure_time", "arrival_time")
 
 
 def _eu() -> bool:
-    """WS_EU=1 sends Search and Extract to Parallel's EU endpoint (data residency)."""
+    """WS_EU=1 sends Search and Extract to Parallel's EU endpoint (data residency).
+
+    The EU endpoint serves Search in turbo, fast or basic mode and Extract in fast mode only."""
     return cfg("WS_EU").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _us_only(api_name: str) -> None:
-    """The EU endpoint serves only Search and Extract; the rest live in the US."""
+    """The EU endpoint serves only Search (turbo/fast/basic) and Extract (fast); the rest live in the US."""
     if _eu():
         raise ProviderError("unsupported", f"parallel EU endpoint (WS_EU=1) does not serve the {api_name} API; unset WS_EU")
 
@@ -171,11 +173,21 @@ def _rows(results: list, n: int, what: str) -> list:
     return results[:n]
 
 
+def _parallel_warnings(r) -> list:
+    """The response `warnings` as a list; malformed values (not a list, or a single dict) are tolerated."""
+    w = r.get("warnings") if isinstance(r, dict) else None
+    if isinstance(w, dict):
+        return [w]
+    return w if isinstance(w, list) else []
+
+
 # --- search / fetch -----------------------------------------------------------------------------------------
 
 
 def parallel_search(a):
-    """Parallel Search (POST /v1/search). Mode: --fast turbo, --deep advanced, else WS_PARALLEL_SEARCH_MODE (basic)."""
+    """Parallel Search (POST /v1/search). Mode: --fast turbo, --deep advanced, else WS_PARALLEL_SEARCH_MODE (basic).
+
+    On the EU endpoint (WS_EU=1) turbo, fast and basic are served; advanced falls back to basic with a NOTE."""
     eu = _eu()
     mode = (getattr(a, "mode", None) or cfg("WS_PARALLEL_SEARCH_MODE") or "basic").strip().lower()
     if mode not in SEARCH_MODES:
@@ -184,8 +196,8 @@ def parallel_search(a):
         mode = "turbo"
     elif a.deep:
         mode = "advanced"
-    if eu and mode != "basic":
-        NOTES.append(f"parallel: the EU endpoint runs search in basic mode only (asked for {mode})")
+    if eu and mode == "advanced":
+        NOTES.append("parallel: the EU endpoint does not serve search mode advanced; using basic")
         mode = "basic"
     inc, exc = _source_policy(getattr(a, "include", None), getattr(a, "exclude", None))
     if mode == "turbo" and any("/" in d for d in inc + exc):
@@ -243,26 +255,44 @@ def parallel_search(a):
                         "snippet": "" if a.content == "none" else snip(x.get("excerpts"))})
     if a.until:
         NOTES.append("parallel has no before-date filter; results were filtered client-side by publish date")
-    for w in r.get("warnings") or []:
-        NOTES.append(f"parallel: {w.get('message')}")
+    for w in _parallel_warnings(r):
+        if isinstance(w, dict):
+            msg = w.get("message") or w.get("type") or "warning"
+        elif isinstance(w, str) and w.strip():
+            msg = w.strip()
+        else:
+            continue
+        NOTES.append(f"parallel: {msg}")
     results = _cap(results, num)
     if not results:
         raise ProviderError("empty", "0 results")
     return {"results": results, "mode": mode}
 
 
-def parallel_fetch(url, a):
-    """Parallel Extract (POST /v1/extract): full markdown, or excerpts focused on --question."""
+def _extract_call(urls, a, advanced: bool) -> dict:
+    """POST /v1/extract for the given URLs (advanced mode included)."""
     eu = _eu()
-    body = {"urls": [url]}
+    if advanced and eu:
+        raise ProviderError("unsupported", "parallel Extract advanced mode is not available on the EU endpoint "
+                                           "(WS_EU=1); unset WS_EU or drop --advanced")
+    if advanced:
+        NOTES.append("parallel: Extract advanced mode costs $5 per 1,000 URLs (fast mode is $1 per 1,000)")
+    body = {"urls": list(urls)}
     adv: dict = {}
-    if a.question:
-        body["objective"] = a.question[:2000]
+    q = getattr(a, "question", None)
+    if q:
+        body["objective"] = q[:2000]
     else:
         adv["full_content"] = True
+        if advanced:
+            body["objective"] = "Extract the full content of the page."
+    if advanced:
+        body["mode"] = "advanced"
+    timeout = getattr(a, "timeout", None)
+    server_timeout = timeout or (300 if advanced else 60)
     fetch_policy: dict = {}
-    if a.fresh:  # 600 s is the API minimum: anything cached longer ago than that is re-fetched live
-        fetch_policy.update(max_age_seconds=600, timeout_seconds=a.timeout or 60)
+    if getattr(a, "fresh", False):  # 600 s is the API minimum: anything cached longer ago than that is re-fetched live
+        fetch_policy.update(max_age_seconds=600, timeout_seconds=server_timeout)
     as_of = getattr(a, "as_of", None)
     if as_of:
         fetch_policy["as_of"] = _as_of(as_of)
@@ -270,31 +300,64 @@ def parallel_fetch(url, a):
         adv["fetch_policy"] = fetch_policy
     if adv:
         body["advanced_settings"] = adv
+    # Advanced mode can wait for the browser on the server: the client must outlast the server fetch timeout by 60 s.
+    if advanced:
+        client_timeout = max(timeout or 600, server_timeout + 60)
+    else:
+        client_timeout = timeout or 100
     base = f"{PAR_EU}/v1" if eu else PAR
     try:
-        r = api("parallel", "POST", f"{base}/extract", body=body, timeout=a.timeout or 100)
+        r = api("parallel", "POST", f"{base}/extract", body=body, timeout=client_timeout)
     except ProviderError as e:
         err = _lookback_error(e) if as_of else None
         if err:
             raise err
         raise
+    for w in _parallel_warnings(r):
+        if not isinstance(w, dict):
+            if isinstance(w, str) and w.strip():
+                NOTES.append(f"parallel: {w.strip()}")
+            continue
+        msg = w.get("message") or w.get("type") or "warning"
+        detail = w.get("detail") if isinstance(w.get("detail"), dict) else {}
+        hit_urls = detail.get("urls")
+        if not isinstance(hit_urls, list):
+            hit_urls = []
+        if hit_urls:
+            msg += " (" + ", ".join(str(u) for u in hit_urls[:5]) + ")"
+        NOTES.append(f"parallel: {msg}")
+    return r
+
+
+def _extract_page(x: dict, url: str, a) -> dict:
+    content = x.get("full_content") or ""
+    passages = [p.strip() for p in (x.get("excerpts") or []) if p and p.strip()] if getattr(a, "question", None) else []
+    if getattr(a, "question", None) and not passages:
+        raise ProviderError("empty", "no excerpts matched the question")
+    if not getattr(a, "question", None):
+        check_content(content)
+    out = {"url": x.get("url") or url, "title": x.get("title") or "", "content": content, "passages": passages}
+    if x.get("acquired_at"):
+        out["acquired_at"] = x["acquired_at"]  # Lookback: the stored copy's capture time
+    if x.get("final_url"):
+        out["final_url"] = x["final_url"]  # advanced mode: the page where the content was actually found
+        if x["final_url"] != out["url"]:
+            NOTES.append(f"parallel: content was read from {x['final_url']} (requested {out['url']})")
+    return out
+
+
+def parallel_fetch(url, a):
+    """Parallel Extract (POST /v1/extract): full markdown, or excerpts focused on --question.
+
+    a.advanced sends mode "advanced" (headless-browser interaction, $5/1,000 URLs, not on the EU endpoint)."""
+    r = _extract_call([url], a, bool(getattr(a, "advanced", None)))
     res = r.get("results") or []
     if not res:
         e = (r.get("errors") or [{}])[0]
         code = e.get("http_status_code")
         raise ProviderError("blocked" if code in (401, 403, 429) else "empty",
                             f"{e.get('error_type') or 'no result'}" + (f" (HTTP {code})" if code else ""))
-    x = res[0]
-    content = x.get("full_content") or ""
-    passages = [p.strip() for p in (x.get("excerpts") or []) if p and p.strip()] if a.question else []
-    if a.question and not passages:
-        raise ProviderError("empty", "no excerpts matched the question")
-    if not a.question:
-        check_content(content)
-    out = {"url": x.get("url") or url, "title": x.get("title") or "", "content": content, "passages": passages}
-    if x.get("acquired_at"):
-        out["acquired_at"] = x["acquired_at"]  # Lookback: the stored copy's capture time
-    return out
+    return _extract_page(res[0], url, a)
 
 
 # --- answer (Responses API) ----------------------------------------------------------------------------------
@@ -444,7 +507,12 @@ def parallel_flights(a):
         raise ProviderError("unsupported", "flights needs --depart as YYYY-MM-DD")
     if depart_d < now_utc().date():
         raise ProviderError("unsupported", "flights: the departure date has passed")
-    body: dict = {"origins": origins, "destinations": destinations, "departure_date": depart_d.isoformat()}
+    if len(origins) == 1 and len(destinations) == 1:
+        body: dict = {"origin": origins[0], "destination": destinations[0], "departure_date": depart_d.isoformat()}
+    else:
+        body = {"origins": origins, "destinations": destinations, "departure_date": depart_d.isoformat()}
+        NOTES.append("parallel: several origins/destinations use the deprecated origins/destinations arrays; "
+                     "a single origin and destination uses the new origin/destination fields")
     ret = _day(getattr(a, "return_date", None))
     if ret:
         try:
