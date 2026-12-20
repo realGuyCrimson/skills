@@ -183,6 +183,9 @@ def stop_group(p):
     kill_group(p, signal.SIGTERM)
     try:
         p.wait(timeout=5)
+        if not IS_WIN:
+            # the leader can exit while children in its process group ignore SIGTERM
+            kill_group(p, SIGKILL)
     except subprocess.TimeoutExpired:
         kill_group(p, SIGKILL)
         try:

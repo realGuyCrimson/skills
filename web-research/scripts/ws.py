@@ -11,8 +11,8 @@ Out-of-credits providers are paused for a cooldown remembered in ../.state.json.
 
 Standard library only. Keys come from ../.env (next to SKILL.md), falling back to process environment variables.
 
-    python ws.py -h
-    python ws.py <command> -h
+    python3 ws.py -h
+    python3 ws.py <command> -h
 """
 import pathlib
 import sys

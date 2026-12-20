@@ -60,7 +60,7 @@ Note: User recommends `high` setting for everything in general.
 5. Trust the reports. Decide from them: ship, or plan the fix and give DeepSeek a fresh brief with the failing repro quoted. Tiny fixes you may just do yourself.
 
 ## Browser
-`-r browse` tells the worker to use the `browser-use` skill (`browser-harness`) that OpenCode has installed. It needs the Chrome the harness is configured for: here `BU_CDP_URL` points at port 9333. Check with `browser-harness --doctor`; if no browser answers, say so to the user.
+`-r browse` tells the worker to use the `browser-use` skill (`browser-harness`) that OpenCode has installed. It needs a Chrome the harness can drive (its setup sets `BU_CDP_URL` or the harness's own browser config; do not assume a fixed port). Check with `browser-harness --doctor`; if no browser answers (for example on a headless Linux box with no Chrome running), say so to the user.
 - One browser worker at a time: they share one browser connection and its current tab.
 - DeepSeek 1214 completes browser and computer-use tasks but slowly (one detailed review saw 29-30 minute runs, about half of it thinking). Give `-r browse` a larger `-T` than the 1500 s default, for example `-T 2700`, and a narrow goal.
 - The browser may be signed in as the user. The brief states the exact actions allowed; purchases, messages, posts, deletions and submissions only when the user asked for them.

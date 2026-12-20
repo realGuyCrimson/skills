@@ -16,6 +16,7 @@ import random
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -493,7 +494,13 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
         except (OSError, subprocess.SubprocessError):
             pass
     else:
-        proc.kill()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
@@ -554,6 +561,7 @@ def _attempt_antigravity(
                     stdout=out_handle,
                     stderr=err_handle,
                     cwd=cwd,
+                    **({} if os.name == "nt" else {"start_new_session": True}),
                 )
             except OSError as exc:
                 return {"error": f"could not start antigravity: {exc}", "timed_out": False,
@@ -860,8 +868,11 @@ def main(argv: list[str] | None = None) -> int:
 
         out_path = (Path(os.path.abspath(os.path.expanduser(args.out)))
                     if args.out else default_out_path())
-        if out_path.exists() and out_path.is_dir():
-            raise Failure(f"output path is a directory: {out_path}")
+        try:
+            if out_path.exists() and out_path.is_dir():
+                raise Failure(f"output path is a directory: {out_path}")
+        except OSError as exc:
+            raise Failure(f"cannot use output path {out_path}: {exc}") from exc
 
         refs: list[Path] = []
         for ref in args.ref:

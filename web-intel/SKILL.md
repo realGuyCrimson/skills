@@ -8,8 +8,10 @@ description: Professional web data toolkit built on Exa, Parallel, Firecrawl, co
 One script, Python 3, standard library only. It is self-contained: its own engine (`scripts/wscore`), its own `.env` keys and its own pause state. It needs only Python 3 and the keys in `.env`.
 
 ```bash
-python "${CLAUDE_SKILL_DIR}/scripts/wi.py" <command> [options]
+python3 "${CLAUDE_SKILL_DIR}/scripts/wi.py" <command> [options]
 ```
+
+On Windows without `python3`, use `python` instead.
 
 `wi` below means that whole command. Quote the path. Keys: copy `${CLAUDE_SKILL_DIR}/.env.example` to `.env` and fill in the keys you have; the full list of names is in `reference/ARCHITECTURE.md`. Module layout and the adapter contract: [reference/ARCHITECTURE.md](reference/ARCHITECTURE.md). Provider facts, prices and limits: [reference/providers-intel.md](reference/providers-intel.md). If that path still starts with `$`, use the folder that holds this SKILL.md.
 

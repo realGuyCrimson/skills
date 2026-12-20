@@ -777,7 +777,7 @@ def print_pending(e: JobPending, as_json: bool):
         print(json.dumps({"ok": False, "pending": True, "job": e.handle, "status": e.status}))
     else:
         print(f"# job still {e.status}: {e.handle}")
-        print(f"# check again later with:  python ws.py job {e.handle}")
+        print(f"# check again later with:  python3 ws.py job {e.handle}")
     sys.exit(3)
 
 def emit_json(op: str, provider: str, attempts: list, data):

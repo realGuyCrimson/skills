@@ -890,7 +890,7 @@ def get_setup_status_text(results: Dict[str, Any]) -> str:
         lines.append("  - Installed yt-dlp via Homebrew")
     elif ytdlp_action == "install_failed":
         lines.append("  - yt-dlp install failed \u2014 run `brew install yt-dlp` manually")
-    elif ytdlp_action == "no_homebrew":
+    elif ytdlp_action == "no_homebrew" and sys.platform != "linux":
         lines.append("  - yt-dlp not found. Install Homebrew first, then: brew install yt-dlp")
     elif ytdlp_action == "no_pip_windows":
         lines.append(
@@ -902,7 +902,7 @@ def get_setup_status_text(results: Dict[str, Any]) -> str:
     elif results.get("ytdlp_installed", False):
         lines.append("  - yt-dlp is installed (YouTube search ready)")
     else:
-        lines.append("  - yt-dlp not found (install with: brew install yt-dlp)")
+        lines.append(f"  - yt-dlp not found (install with: {health.ytdlp_install_cmd()})")
 
     digg_action = results.get("digg_action", "")
     if digg_action == "installed":
@@ -1810,6 +1810,43 @@ def _read_device_handle(path: Path) -> Dict[str, Any]:
     return data
 
 
+def _copy_to_clipboard(text: str) -> bool:
+    """Best-effort copy to the desktop clipboard on macOS and Linux.
+
+    Linux uses wl-copy on Wayland, then xclip/xsel on X11, and skips clipboard
+    tools entirely on a headless box (no display) so it cannot hang.
+    """
+    if sys.platform == "darwin":
+        command: list[str] = ["pbcopy"]
+    elif sys.platform.startswith(("linux", "freebsd")):
+        command = []
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+            command = ["wl-copy"]
+        elif os.environ.get("DISPLAY"):
+            if shutil.which("xclip"):
+                command = ["xclip", "-selection", "clipboard"]
+            elif shutil.which("xsel"):
+                command = ["xsel", "--clipboard", "--input"]
+        if not command:
+            return False
+    else:
+        return False
+    try:
+        kwargs: Dict[str, Any] = {
+            "input": text.encode("utf-8"),
+            "check": True,
+            "timeout": 5,
+        }
+        if sys.platform != "darwin":
+            # wl-copy/xclip may leave a helper process owning the selection.
+            kwargs["stdout"] = subprocess.DEVNULL
+            kwargs["stderr"] = subprocess.DEVNULL
+        subprocess.run(command, **kwargs)
+        return True
+    except Exception:
+        return False
+
+
 def _start_device_flow(
     *,
     persist_handle: Optional[Callable[[Dict[str, Any]], None]] = None,
@@ -1874,13 +1911,7 @@ def _start_device_flow(
         )
 
     # Copy the code to the clipboard BEFORE opening the browser.
-    clipboard_ok = False
-    if sys.platform == "darwin":
-        try:
-            subprocess.run(["pbcopy"], input=user_code.encode(), check=True, timeout=5)
-            clipboard_ok = True
-        except Exception:
-            pass  # pbcopy unavailable or failed, fall through
+    clipboard_ok = _copy_to_clipboard(user_code)
 
     public = {
         "status": "awaiting_authorization",
@@ -1921,31 +1952,39 @@ def _start_device_flow(
 
     # Print the code as a plain HUMAN line on stdout too, so a foreground caller
     # sees it in the returned output even without reading the JSON. The clipboard
-    # claim is only made when pbcopy actually succeeded (else: type it).
+    # claim is only made when the clipboard copy actually succeeded (else: type it).
     if clipboard_ok:
+        paste_key = "Cmd+V" if sys.platform == "darwin" else "Ctrl+V"
         print(
-            f"Your GitHub code: {user_code}  (already on your clipboard - just paste it, Cmd+V)",
+            f"Your GitHub code: {user_code}  (already on your clipboard - just paste it, {paste_key})",
             flush=True,
         )
     else:
         print(f"Your GitHub code: {user_code}  (type it on the GitHub page)", flush=True)
 
+    opened = False
+    if verification_uri:
+        try:
+            opened = webbrowser.open(verification_uri) is not False
+        except Exception:
+            opened = False
+    if verification_uri and not opened:
+        print(f"Open: {verification_uri}", file=sys.stderr)
+
     # Human box on stderr for direct-terminal users.
     clipboard_hint = "  (copied to clipboard)" if clipboard_ok else ""
     code_line = f"  Your code: {user_code}{clipboard_hint}"
-    action_line = "  Paste it on the GitHub page that just opened"
+    action_line = (
+        "  Paste it on the GitHub page that just opened"
+        if opened
+        else "  Open the GitHub page in a browser"
+    )
     width = max(len(code_line), len(action_line)) + 2
     border = "-" * width
     print(f"\n+{border}+", file=sys.stderr)
     print(f"|{code_line.ljust(width)}|", file=sys.stderr)
     print(f"|{action_line.ljust(width)}|", file=sys.stderr)
     print(f"+{border}+", file=sys.stderr)
-
-    if verification_uri:
-        try:
-            webbrowser.open(verification_uri)
-        except Exception:
-            print(f"Open: {verification_uri}", file=sys.stderr)
 
     return (public, handle)
 

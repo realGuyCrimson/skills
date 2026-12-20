@@ -19,6 +19,14 @@ npx skills add realGuyCrimson/skills -g -a claude-code -s web-research -s web-in
 List without installing: `npx skills add realGuyCrimson/skills --list`.
 Update later: `npx skills update -g`.
 
+## Linux setup
+
+On Ubuntu 24.04, install Bash, Git, Python 3 and Node.js with npm. The Ubuntu test environment used Python 3.12 and Node.js 22. Run the install command above as your regular user.
+
+- Use `python3` for Python scripts. Ubuntu may have no `python` command.
+- Install Chrome or Chromium for taste-skill browser checks. For X research, use `wl-clipboard` on Wayland or `xclip` on X11. On a headless machine, use the manual relay instructions in [x-research](x-research/SKILL.md).
+- Install and sign in to the worker CLIs on Linux for delegate and imagegen. Under WSL, check that your shell finds the Linux executables.
+
 ## Skills
 
 | skill | what it does | needs |

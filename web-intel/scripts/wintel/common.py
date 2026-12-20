@@ -66,7 +66,7 @@ def pending(e: JobPending, as_json: bool = False) -> None:
         print(json.dumps({"ok": False, "pending": True, "job": e.handle, "status": e.status}))
     else:
         info(f"# job still {e.status}: {e.handle}")
-        info(f"# check again later with:  python wi.py job {e.handle}")
+        info(f"# check again later with:  python3 wi.py job {e.handle}")
     sys.exit(3)
 
 

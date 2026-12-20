@@ -23,7 +23,7 @@ You write what you need, a card appears, **the user** copies the prompt into Gro
 
 ## In T3 Code: the card is inline in the thread
 
-Use this whenever you have `html_render` (`mcp__t3-code__html_render`; load it with ToolSearch if deferred). `XR` below is `python "${CLAUDE_SKILL_DIR}/scripts/xr.py"`. If that path still starts with `$`, use the folder that holds this SKILL.md.
+Use this whenever you have `html_render` (`mcp__t3-code__html_render`; load it with ToolSearch if deferred). `XR` below is `python3 "${CLAUDE_SKILL_DIR}/scripts/xr.py"` (on a Windows machine without `python3`, use `python` instead). If that path still starts with `$`, use the folder that holds this SKILL.md.
 
 1. Prepare, in the foreground. It prints a session id, a `link:` (or `link: none (reason)`), and a few lines of HTML:
    ```bash
@@ -48,6 +48,8 @@ EOF
 ```
 
 Run it in the background with the same timeout, and tell the user the window is open. The log also has a `link:` for a phone on the tailnet, or `link: none (reason)`. If stderr says no window could open, give them the `wizard:` link.
+
+On Linux, the card copies with `wl-copy` (install `wl-clipboard` on Wayland) or `xclip` (install `xclip` on X11); without either it shows the prompt to copy by hand. Opening a window or browser needs a desktop session (X11 or Wayland), plus Chrome/Chromium/Edge for the app window or `xdg-open` (install `xdg-utils`) for the default browser; on a headless box no window or browser opens, and `ask`/`serve --window` log the `wizard:` link to give the user (for `ask`, `--no-open` skips trying).
 
 ## Templates
 
@@ -81,7 +83,7 @@ Exit codes: `0` sent · `2` sent but all skipped · `3` the user stopped (or clo
 
 - Pasted text is saved as it arrives. To reopen a session: `XR prepare --resume <session>`, then serve and render as above, or for the popup `XR serve <session> --window`. Do it only if the user wants to. `XR show <session>` prints it.
 - Sessions live in `~/.x-research-relay/sessions/*.json`. Search there before asking the user to fetch the same thing twice.
-- Another device (a phone on the same Tailscale tailnet) can open the `link:` URL. It needs Tailscale switched on and logged in to the same tailnet; the relay publishes its own port with `tailscale serve`. On that device the card copies in its own browser and opens Grok there, never on this laptop. `XR_REMOTE=off` turns this off.
+- Another device (a phone on the same Tailscale tailnet) can open the `link:` URL. It needs Tailscale switched on and logged in to the same tailnet, and on Linux the `tailscale` CLI on PATH (from the Tailscale package); the relay publishes its own port with `tailscale serve`. On that device the card copies in its own browser and opens Grok there, never on this laptop. `XR_REMOTE=off` turns this off.
 - If `link: none`, or the device is not on the tailnet, fall back to today's way: give the prompts with `send_to_user` (`XR prompts`), have them paste the replies into the chat, and apply the same cautions.
 
 ## Rules

@@ -6,7 +6,7 @@ import threading
 import random
 from typing import Optional
 
-from . import log
+from . import health, log
 from .render import _skill_version
 
 # Check if we're in a real terminal (not captured by Claude Code)
@@ -225,7 +225,7 @@ I just researched that for you. Here's what I've got right now:
 
 {status_line}
 
-More sources means better research, but it works fine as-is. You can unlock more for free - log into x.com in your browser for X, and run `brew install yt-dlp` for YouTube transcripts. That gives you Reddit (with comments), X, YouTube, HN, and Polymarket - all free.
+More sources means better research, but it works fine as-is. You can unlock more for free - log into x.com in your browser for X, and run `{health.ytdlp_install_cmd()}` for YouTube transcripts. That gives you Reddit (with comments), X, YouTube, HN, and Polymarket - all free.
 
 Some examples of what you can do:
 - "last30 what are people saying about Figma"
@@ -607,7 +607,7 @@ def show_diagnostic_banner(diag: dict):
             lines.append(f"{Colors.DIM}{bar}{Colors.RESET}  {Colors.GREEN}{ok_mark} YouTube{Colors.RESET}   {dash} yt-dlp found                      {Colors.DIM}{bar}{Colors.RESET}")
         else:
             lines.append(f"{Colors.DIM}{bar}{Colors.RESET}  {Colors.RED}{err_mark} YouTube{Colors.RESET}   {dash} yt-dlp not installed                {Colors.DIM}{bar}{Colors.RESET}")
-            lines.append(f"{Colors.DIM}{bar}{Colors.RESET}     {branch} Fix: brew install yt-dlp (free)                {Colors.DIM}{bar}{Colors.RESET}")
+            lines.append(f"{Colors.DIM}{bar}{Colors.RESET}     {branch} Fix: {health.ytdlp_install_cmd()+' (free)':<35}{Colors.DIM}{bar}{Colors.RESET}")
 
         # Xiaohongshu (only show when configured)
         if has_xiaohongshu:
@@ -650,7 +650,7 @@ def show_diagnostic_banner(diag: dict):
             lines.append(f"{bar}  {ok_mark} YouTube   {dash} yt-dlp found                        {bar}")
         else:
             lines.append(f"{bar}  {err_mark} YouTube   {dash} yt-dlp not installed                {bar}")
-            lines.append(f"{bar}     {branch} Fix: brew install yt-dlp (free)                {bar}")
+            lines.append(f"{bar}     {branch} Fix: {health.ytdlp_install_cmd()+' (free)':<35}{bar}")
 
         if has_xiaohongshu:
             lines.append(f"{bar}  {ok_mark} Xiaohongshu {dash} API connected + logged in         {bar}")

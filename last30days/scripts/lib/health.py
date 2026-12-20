@@ -209,6 +209,7 @@ _MANAGER_PRESCRIPTIONS: Dict[str, Dict[str, Tuple[str, str]]] = {
     "yt-dlp": {
         "brew": ("brew install yt-dlp", "brew reinstall yt-dlp"),
         "pipx": ("pipx install yt-dlp", "pipx reinstall yt-dlp"),
+        "apt": ("sudo apt-get install -y yt-dlp", "sudo apt-get install -y --reinstall yt-dlp"),
     },
     "node": {
         "brew": ("brew install node", "brew reinstall node"),
@@ -406,6 +407,10 @@ def _prescription(name: str, kind: str) -> Tuple[str, str]:
         return fallback[idx], ""
     verb = "install" if kind == "install" else "reinstall"
     return f"{verb} {name} and ensure it is on PATH", ""
+
+
+def ytdlp_install_cmd() -> str:
+    return _prescription("yt-dlp", "install")[0]
 
 
 def windows_printing_press_bin_dir() -> Optional[Path]:

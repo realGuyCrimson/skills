@@ -7,8 +7,8 @@ regulatory data.
 Standalone: the engine is the wscore package next to this file (keys in ../.env, credit-pause state
 in ../.state.json); the professional adapters live in the wintel package.
 
-    python wi.py -h
-    python wi.py <command> -h
+    python3 wi.py -h
+    python3 wi.py <command> -h
 """
 import pathlib
 import sys

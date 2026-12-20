@@ -8,8 +8,10 @@ description: Everyday web research router over Claude's native WebSearch/WebFetc
 One script, Python 3, standard library only:
 
 ```bash
-python "${CLAUDE_SKILL_DIR}/scripts/ws.py" <command> [options]
+python3 "${CLAUDE_SKILL_DIR}/scripts/ws.py" <command> [options]
 ```
+
+On Windows without `python3`, use `python` instead.
 
 `ws` below means that whole command. Quote the path. Keys live in `${CLAUDE_SKILL_DIR}/.env` or in environment variables (names in `.env.example`). If that path still starts with `$`, use the folder that holds this SKILL.md.
 

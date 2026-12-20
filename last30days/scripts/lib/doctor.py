@@ -857,7 +857,11 @@ def _podcasts_record(config):
         return _record(status=health.OK, detail=probe.detail, requires=requires)
     if probe.status == health.MISSING:
         entry = prescriptions.get("podcasts", "ytdlp_missing")
-        fix = _fix_text(entry) if entry else probe.prescription
+        fix = (
+            f"{entry.fix_nl} (cli: {probe.prescription})"
+            if entry and probe.prescription
+            else (_fix_text(entry) if entry else probe.prescription)
+        )
         if not probe.off_path:
             return _record(
                 status="unconfigured",
@@ -868,7 +872,11 @@ def _podcasts_record(config):
             )
         return _record(status=probe.status, fix=fix, detail=probe.detail, requires=requires)
     entry = prescriptions.get("podcasts", "ytdlp_broken")
-    fix = _fix_text(entry) if entry else probe.prescription
+    fix = (
+        f"{entry.fix_nl} (cli: {probe.prescription})"
+        if entry and probe.prescription
+        else (_fix_text(entry) if entry else probe.prescription)
+    )
     return _record(status=probe.status, fix=fix, detail=probe.detail, requires=requires)
 
 

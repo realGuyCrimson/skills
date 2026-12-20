@@ -9,8 +9,10 @@ description: Generate or edit images with Antigravity's image generator (Nano Ba
 If a path below still starts with `$`, use the folder that holds this SKILL.md.
 
 ```bash
-python "${CLAUDE_SKILL_DIR}/scripts/imagegen.py" "PROMPT" --aspect 16:9 --out ./hero.jpg
+python3 "${CLAUDE_SKILL_DIR}/scripts/imagegen.py" "PROMPT" --aspect 16:9 --out ./hero.jpg
 ```
+
+On Windows without `python3`, use `python` instead.
 
 ## Steps
 
@@ -26,7 +28,7 @@ python "${CLAUDE_SKILL_DIR}/scripts/imagegen.py" "PROMPT" --aspect 16:9 --out ./
 |---|---|
 | `--aspect` | `1:1` `2:3` `3:2` `3:4` `4:3` `9:16` `16:9` |
 | `--ref PATH` | Source or reference image; repeat for several. Antigravity only |
-| `--out PATH` | Output file (`.jpg` is native; `.png`/`.webp` need Pillow). An existing file gets a `-2` sibling unless `--force` |
+| `--out PATH` | Output file (`.jpg` is native; `.png`/`.webp` need Pillow: `python3-pil` on Debian/Ubuntu). An existing file gets a `-2` sibling unless `--force` |
 | `--prompt-file PATH` | Prompt from a UTF-8 file (`-` = stdin) |
 | `--provider` | `auto` (default), `antigravity` (no fallback), `pollinations` (skip Antigravity) |
 | `--seed N` | Pollinations only |
@@ -36,7 +38,7 @@ python "${CLAUDE_SKILL_DIR}/scripts/imagegen.py" "PROMPT" --aspect 16:9 --out ./
 Prompts containing quotes or newlines go through stdin or a file:
 
 ```bash
-python "${CLAUDE_SKILL_DIR}/scripts/imagegen.py" --prompt-file - --aspect 3:4 <<'EOF'
+python3 "${CLAUDE_SKILL_DIR}/scripts/imagegen.py" --prompt-file - --aspect 3:4 <<'EOF'
 Create a poster with the headline "FRESH AT 7AM" in a bold condensed sans-serif.
 EOF
 ```
@@ -46,7 +48,7 @@ For non-English text, use Bash or a UTF-8 file: a Windows PowerShell 5.1 pipe tu
 Edit:
 
 ```bash
-python "${CLAUDE_SKILL_DIR}/scripts/imagegen.py" "Using the provided image, change only the backdrop to forest green. Keep everything else exactly the same." --ref ./hero.jpg --out ./hero-green.jpg
+python3 "${CLAUDE_SKILL_DIR}/scripts/imagegen.py" "Using the provided image, change only the backdrop to forest green. Keep everything else exactly the same." --ref ./hero.jpg --out ./hero-green.jpg
 ```
 
 ## Providers
@@ -73,4 +75,4 @@ After a fallback, tell the user the quality is clearly lower and that they can w
 
 ## When it breaks
 
-Tests need no network or quota: `python -m unittest discover -s tests -v` from this folder. The script relies on behaviour checked on 2026-12-08 with `agy` 1.5.25: an `image-generator` subagent, the `generate_image` arguments, and images landing in `~/.gemini/antigravity-cli/brain/<conversation-id>/`. After an `agy` update, check those first. No real quota error has been seen yet: the match comes from message strings inside the `agy` binary.
+Tests need no network or quota: `python3 -m unittest discover -s tests -v` from this folder (on a Windows machine without `python3`, use `python`). The script relies on behaviour checked on 2026-12-08 with `agy` 1.5.25: an `image-generator` subagent, the `generate_image` arguments, and images landing in `~/.gemini/antigravity-cli/brain/<conversation-id>/`. After an `agy` update, check those first. No real quota error has been seen yet: the match comes from message strings inside the `agy` binary.

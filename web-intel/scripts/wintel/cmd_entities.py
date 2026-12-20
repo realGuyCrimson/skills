@@ -374,7 +374,7 @@ def _enrich_one(op, order, a, row, cols):
         _p, data, _attempts, _secs = run_chain(op, order, OPS.get(op) or {},
                                                lambda _p, fn: fn(row, cols, a))
     except JobPending as e:
-        return {**row, "_error": f"job still {e.status}: {e.handle}; run `python wi.py job {e.handle}`",
+        return {**row, "_error": f"job still {e.status}: {e.handle}; run `python3 wi.py job {e.handle}`",
                 "_done": 0}
     except AllFailed as e:
         return {**row, "_error": attempts_line(e.attempts), "_done": 0}

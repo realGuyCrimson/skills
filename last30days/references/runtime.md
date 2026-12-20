@@ -32,7 +32,7 @@ If the loaded root SKILL.md path contains `/.claude/plugins/marketplaces/` AND `
 
 ## Runtime Preflight
 
-Before running any `last30days.py` command in this skill, resolve a Python 3.12+ interpreter once and keep it in `LAST30DAYS_PYTHON`:
+Before running any `last30days.py` command in this skill, resolve a Python 3.12+ interpreter once and keep it in `LAST30DAYS_PYTHON`. Commands in this skill use `python3`; on a Windows machine without `python3`, use `python` instead (the preflight tries `python3` first, then `python`):
 
 ```bash
 try_last30days_python() {
@@ -134,6 +134,14 @@ If the preflight script (including the uv fallback above) emits `ERROR: last30da
 2. **Stop.** Do not attempt research. Do not fall back to WebSearch-only synthesis.
 
 WebSearch-only synthesis is not equivalent to running the engine — it misses Reddit community data, X/Twitter timelines, YouTube transcripts, TikTok, and Polymarket. Presenting it without disclosure misleads the user about what was actually searched. This is the same category of failure as a WebSearch-only run with no engine footer.
+
+### Linux prerequisites
+
+Stock Ubuntu 24.04 has `python3` (3.12) but no `python` command and no Node.js 22+. Install what you need as a normal user (`sudo` only for packages):
+- Python 3.12+ (`python3`): preinstalled on Ubuntu 24.04; otherwise `sudo apt install python3` (or `uv python install 3.12`).
+- Node.js 22+ for the vendored X client: install via nvm or NodeSource, e.g. `curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt install -y nodejs` (Ubuntu's own `nodejs` package is older).
+- Optional sources: `sudo apt install yt-dlp` (YouTube/podcasts) and `sudo apt install gh` (GitHub CLI; optional, public API works without it). `npx` ships with Node.js and runs the optional Printing Press CLI installs.
+- Clipboard copy during setup: `sudo apt install wl-clipboard` on Wayland or `xclip`/`xsel` on X11. Headless sessions skip the clipboard and print the GitHub URL instead.
 
 **Native-search signal (web coverage).** If you (the hosting model) have your own web-search tool available, export `LAST30DAYS_NATIVE_SEARCH=1` in the same shell before invoking the engine:
 

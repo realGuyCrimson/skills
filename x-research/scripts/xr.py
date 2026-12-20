@@ -404,14 +404,29 @@ def set_clipboard(text):
     return False
 
 
+def has_display():
+    if os.name == "nt" or sys.platform == "darwin":
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 def open_external(url):
     if os.environ.get("XR_NO_OPEN"):
         log(f"(not opening, XR_NO_OPEN) {url}")
-        return
+        return True
+    if not has_display():
+        log(f"(no display, cannot open a browser) {url}")
+        return False
     if os.name == "nt":
         os.startfile(url)  # the default browser, where the user is signed in
-    else:
-        webbrowser.open(url)
+        return True
+    try:
+        opened = webbrowser.open(url)
+    except Exception:  # noqa: BLE001
+        opened = False
+    if not opened:
+        log(f"(could not open a browser) {url}")
+    return bool(opened)
 
 
 def app_browsers():
@@ -428,6 +443,8 @@ def app_browsers():
 
 def open_window(url):
     """A frameless app window when Edge or Chrome is there, else the default browser."""
+    if not has_display():
+        return False
     if os.environ.get("XR_BROWSER", "app") == "app":
         for exe in app_browsers():
             kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}

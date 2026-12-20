@@ -91,7 +91,7 @@ file is shared with anything else, and neither is committed.
 
 ## Testing
 
-- Offline: run `python -m pytest tests -q` from `web-intel/scripts`. `wscore.testing.FakeHTTP` replaces `http_json`, so a test can assert the exact request body an adapter builds and feed it canned replies; an unmatched request fails the test. Name files `test_p_<provider>.py` or `test_i_<provider>.py`.
-- Request check without code: `WS_DRY_RUN=1 python web-intel/scripts/wi.py company search "x" -n 1` prints the request and exits.
-- Static check: `python -m pyflakes <file>` (pip install pyflakes). The star imports make it report "may be undefined, or defined from star imports" for every helper; those are expected when the name exists in `wscore.core`. Any other message is a bug.
+- Offline: run `python3 -m pytest tests -q` from `web-intel/scripts` (on Windows without `python3`, use `python`; on Ubuntu/Debian install pytest with `sudo apt install python3-pytest` if missing). `wscore.testing.FakeHTTP` replaces `http_json`, so a test can assert the exact request body an adapter builds and feed it canned replies; an unmatched request fails the test. Name files `test_p_<provider>.py` or `test_i_<provider>.py`.
+- Request check without code: `WS_DRY_RUN=1 python3 web-intel/scripts/wi.py company search "x" -n 1` prints the request and exits.
+- Static check: `python3 -m pyflakes <file>` (on Ubuntu/Debian install with `sudo apt install python3-pyflakes`, or `pip install pyflakes`). The star imports make it report "may be undefined, or defined from star imports" for every helper; those are expected when the name exists in `wscore.core`. Any other message is a bug.
 - Live calls cost real money on the owner's accounts. Budget: at most a handful of calls per provider, each well under 5 cents, only to confirm a response shape that the docs leave unclear. Never run research, agent, monitor-creation, dataset or ultra/max-tier calls live. Delete anything a live test creates.

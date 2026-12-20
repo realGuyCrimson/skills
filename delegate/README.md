@@ -12,12 +12,12 @@ Claude plans and decides. Two cheaper models do the labor through their own CLIs
 macOS/Linux: `cp -r delegate ~/.claude/skills/delegate`
 Windows (PowerShell): `Copy-Item -Recurse .\delegate $HOME\.claude\skills\delegate`
 
-Then, from Git Bash (the shell Claude Code uses on Windows):
+Then, from your shell (on Windows, Git Bash, the shell Claude Code uses):
 
     ~/.claude/skills/delegate/scripts/delegate doctor          # CLIs present, flags supported, ids resolve
     ~/.claude/skills/delegate/scripts/delegate doctor --live   # one trivial call per worker (a few tokens each)
 
-Requires Python 3.8+ (stdlib only; the `scripts/delegate` launcher tries `python3`, `python`, then `py -3`, and skips the Microsoft Store stub) and whichever worker CLIs you want, already logged in. Workers whose CLI is missing are simply left out of the table Claude sees. Keep the scripts LF-terminated (not CRLF) or bash will choke on the launcher.
+Requires bash and Python 3.8+ (stdlib only; the `scripts/delegate` launcher tries `python3`, `python`, then `py -3`, and skips the Microsoft Store stub) and whichever worker CLIs you want, already logged in. On Linux, if a copy lost the executable bit, run `chmod +x scripts/delegate` (git stores it mode 755). Workers whose CLI is missing are simply left out of the table Claude sees. Keep the scripts LF-terminated (not CRLF) or bash will choke on the launcher.
 
 The skill sets no `allowed-tools`, so it neither restricts nor pre-approves anything. If Claude Code asks before each delegate call, add this to `permissions.allow` in `~/.claude/settings.json`:
 
@@ -82,4 +82,4 @@ The wrapper stops an opencode worker through the service API (`opencode api sess
 
 - New model version: edit `models.json` (`id`, and `match` for agy). Nothing else changes.
 - Raw logs (prompt, the worker's own text, stdout, stderr) per turn (if agy retries after an empty reply, the log holds the last attempt only) and one small run record per run (`RUNID.json`: model, effort, tools, directory, session id, turns, outcome, state, steers): `~/.claude/delegate/runs/`, mode 0600, pruned after 14 days. Steering adds `RUNID.steer/` (the messages and their acknowledgements) and, while a run is active, `RUNID.hb`.
-- Offline tests with fake CLIs: `python3 tests/test_delegate.py` (POSIX only: on Windows run it inside WSL).
+- Offline tests with fake CLIs: `python3 tests/test_delegate.py` (use `python` on a Windows machine without `python3`; POSIX only, so on Windows run it inside WSL).
