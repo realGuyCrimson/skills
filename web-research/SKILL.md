@@ -8,10 +8,10 @@ description: Everyday web research router over Claude's native WebSearch/WebFetc
 One script, Python 3, standard library only:
 
 ```bash
-python "C:/Users/evolv/.claude/skills/web-research/scripts/ws.py" <command> [options]
+python "${CLAUDE_SKILL_DIR}/scripts/ws.py" <command> [options]
 ```
 
-`ws` below means that whole command. Quote the path. Keys live in `C:/Users/evolv/.claude/skills/web-research/.env`.
+`ws` below means that whole command. Quote the path. Keys live in `${CLAUDE_SKILL_DIR}/.env` or in environment variables (names in `.env.example`). If that path still starts with `$`, use the folder that holds this SKILL.md.
 
 **Scope.** This skill is for finding and reading things: search, fetch, map, crawl, answer, research, the browser agent and the places, shopping, flights, hotels, rich and price lookups. It does not do structured extraction, local file parsing, company or people enrichment, lead lists, change monitors or datasets.
 
@@ -81,7 +81,7 @@ ws fetch https://example.com/report.pdf -q "What was Q3 revenue?"
 ws find flights "cheap" --from DEL --to LHR --depart 2027-02-10 --cabin economy
 ws find price https://www.example.com/pricing --countries us,gb,in
 ws find places "ramen" --near "Shibuya, Tokyo" --open-now
-ws crawl https://docs.example.com/guide --limit 40 --save "C:/Users/evolv/AppData/Local/Temp/ws-crawl"
+ws crawl https://docs.example.com/guide --limit 40 --save "$HOME/ws-crawl"
 ws agent https://example-shop.com "Search for 'usb-c hub', filter to 4+ stars, return the first 5 names and prices as JSON"
 ```
 

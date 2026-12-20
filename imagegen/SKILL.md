@@ -6,8 +6,10 @@ description: Generate or edit images with Antigravity's image generator (Nano Ba
 
 # Imagegen
 
+If a path below still starts with `$`, use the folder that holds this SKILL.md.
+
 ```bash
-python "C:/Users/evolv/.claude/skills/imagegen/scripts/imagegen.py" "PROMPT" --aspect 16:9 --out ./hero.jpg
+python "${CLAUDE_SKILL_DIR}/scripts/imagegen.py" "PROMPT" --aspect 16:9 --out ./hero.jpg
 ```
 
 ## Steps
@@ -34,7 +36,7 @@ python "C:/Users/evolv/.claude/skills/imagegen/scripts/imagegen.py" "PROMPT" --a
 Prompts containing quotes or newlines go through stdin or a file:
 
 ```bash
-python "C:/Users/evolv/.claude/skills/imagegen/scripts/imagegen.py" --prompt-file - --aspect 3:4 <<'EOF'
+python "${CLAUDE_SKILL_DIR}/scripts/imagegen.py" --prompt-file - --aspect 3:4 <<'EOF'
 Create a poster with the headline "FRESH AT 7AM" in a bold condensed sans-serif.
 EOF
 ```
@@ -44,7 +46,7 @@ For non-English text, use Bash or a UTF-8 file: a Windows PowerShell 5.1 pipe tu
 Edit:
 
 ```bash
-python "C:/Users/evolv/.claude/skills/imagegen/scripts/imagegen.py" "Using the provided image, change only the backdrop to forest green. Keep everything else exactly the same." --ref ./hero.jpg --out ./hero-green.jpg
+python "${CLAUDE_SKILL_DIR}/scripts/imagegen.py" "Using the provided image, change only the backdrop to forest green. Keep everything else exactly the same." --ref ./hero.jpg --out ./hero-green.jpg
 ```
 
 ## Providers

@@ -8,10 +8,10 @@ description: Professional web data toolkit built on Exa, Parallel, Firecrawl, co
 One script, Python 3, standard library only. It is self-contained: its own engine (`scripts/wscore`), its own `.env` keys and its own pause state. It needs only Python 3 and the keys in `.env`.
 
 ```bash
-python "C:/Users/evolv/.claude/skills/web-intel/scripts/wi.py" <command> [options]
+python "${CLAUDE_SKILL_DIR}/scripts/wi.py" <command> [options]
 ```
 
-`wi` below means that whole command. Quote the path. Keys: copy `C:/Users/evolv/.claude/skills/web-intel/.env.example` to `.env` and fill in the keys you have; the full list of names is in `reference/ARCHITECTURE.md`. Module layout and the adapter contract: [reference/ARCHITECTURE.md](reference/ARCHITECTURE.md). Provider facts, prices and limits: [reference/providers-intel.md](reference/providers-intel.md).
+`wi` below means that whole command. Quote the path. Keys: copy `${CLAUDE_SKILL_DIR}/.env.example` to `.env` and fill in the keys you have; the full list of names is in `reference/ARCHITECTURE.md`. Module layout and the adapter contract: [reference/ARCHITECTURE.md](reference/ARCHITECTURE.md). Provider facts, prices and limits: [reference/providers-intel.md](reference/providers-intel.md). If that path still starts with `$`, use the folder that holds this SKILL.md.
 
 ## 1. Pick the command
 
@@ -73,7 +73,7 @@ Run `wi <command> -h` for every flag. Examples:
 
 ```bash
 wi extract --urls-file urls.csv --schema @product.json --out products.csv --max-cost 2
-wi parse "C:/Users/evolv/Downloads/*.pdf" --format markdown --save "C:/Users/evolv/AppData/Local/Temp/wi-parse"
+wi parse "$HOME/Downloads/*.pdf" --format markdown --save "$HOME/wi-parse"
 wi company search "series B fintechs in Berlin" --filter employees_min=50 -n 20 --out cos.csv
 wi enrich cos.csv --columns "funding:latest funding round and amount:string,cto:name of the CTO:string" --limit 3
 wi leads "B2B SaaS selling to logistics companies in the Nordics" --columns "contact:head of operations:string" -n 25 --max-cost 3

@@ -23,7 +23,7 @@ You write what you need, a card appears, **the user** copies the prompt into Gro
 
 ## In T3 Code: the card is inline in the thread
 
-Use this whenever you have `html_render` (`mcp__t3-code__html_render`; load it with ToolSearch if deferred). `XR` below is `python "C:/Users/evolv/.claude/skills/x-research/scripts/xr.py"`.
+Use this whenever you have `html_render` (`mcp__t3-code__html_render`; load it with ToolSearch if deferred). `XR` below is `python "${CLAUDE_SKILL_DIR}/scripts/xr.py"`. If that path still starts with `$`, use the folder that holds this SKILL.md.
 
 1. Prepare, in the foreground. It prints a session id, a `link:` (or `link: none (reason)`), and a few lines of HTML:
    ```bash
