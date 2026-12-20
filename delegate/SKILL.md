@@ -26,13 +26,13 @@ The user's assignment. Follow it unless the user says otherwise.
 Once per session, see what is available (installed workers, their effort levels, context windows):
 
 ```
-~/.claude/skills/delegate/scripts/delegate models --brief
+"${CLAUDE_SKILL_DIR}/scripts/delegate" models --brief
 ```
 
 ## Call
 
 ```
-~/.claude/skills/delegate/scripts/delegate run -m MODEL -e EFFORT -r ROLE [-t TOOLS] [-C DIR] [-T SECS] <<'EOF'
+"${CLAUDE_SKILL_DIR}/scripts/delegate" run -m MODEL -e EFFORT -r ROLE [-t TOOLS] [-C DIR] [-T SECS] <<'EOF'
 <task brief>
 EOF
 ```
@@ -41,11 +41,11 @@ EOF
 - `-t read|write|exec` overrides the role's tools. Grant the least that works. `read` blocks file writes and shell commands; `write` edits files but runs no commands; `exec` is unrestricted, so a "do not modify" in a role is then only an instruction.
 - `-C DIR` sets the worker's directory. Default is the directory you are in now, which is almost always right; the header of the output echoes it as `cwd=`.
 - `-T SECS` is the worker's own time limit: default 1500 (25 minutes), the same for `run` and `resume`, and it applies to each worker process (a resume, or a steer that restarts the worker, gets a fresh limit). A worker that reaches it is killed and the header says `FAILED rc=124`. It is separate from the roughly 10-minute limit on foreground Bash calls below.
-- Output is one report block under a header that carries `run=ID turn=N`. A `NO-REPORT-BLOCK` or `FAILED` header means the run ended without a report: read the log path it prints or run `~/.claude/skills/delegate/scripts/delegate doctor`, then choose between resuming and a fresh worker (see Resume); do not retry blindly.
+- Output is one report block under a header that carries `run=ID turn=N`. A `NO-REPORT-BLOCK` or `FAILED` header means the run ended without a report: read the log path it prints or run `"${CLAUDE_SKILL_DIR}/scripts/delegate" doctor`, then choose between resuming and a fresh worker (see Resume); do not retry blindly.
 - As soon as a run starts, the wrapper prints `[delegate] started run=ID ...` on stderr. In a background call that line is in the call's output while the worker is still working, and it is how you get the id to steer it (see Steer).
 - Foreground calls die at about 10 minutes. For long tasks or parallel workers, issue the calls with Bash `run_in_background` and collect results as they finish. A foreground call blocks you until the worker is done, so you cannot steer it.
 
-Before your first delegation in a session, read `~/.claude/skills/delegate/references/prompting.md` (short). Before you choose an effort, run `~/.claude/skills/delegate/scripts/delegate models ALIAS`: it prints what reviewers and heavy users report (weigh that above the scores), raw scores per effort level with the same benchmarks for both models, and the CLI's quirks.
+Before your first delegation in a session, read `${CLAUDE_SKILL_DIR}/references/prompting.md` (short). Before you choose an effort, run `"${CLAUDE_SKILL_DIR}/scripts/delegate" models ALIAS`: it prints what reviewers and heavy users report (weigh that above the scores), raw scores per effort level with the same benchmarks for both models, and the CLI's quirks.
 
 ## Effort
 `low` mechanical or fully specified edits, running a known command. `medium` standard feature work and test writing. `high` ambiguous bugs, adversarial testing, tricky logic. `xhigh`/`max` are the deepest reasoning settings; published scores do not always rise with effort (see `models ALIAS`). On gemini, give any task that runs commands `medium` or higher: its terminal scores collapse at `low`.
@@ -70,7 +70,7 @@ Name the files in the brief by path (`-r media`), with the questions to answer. 
 
 ## Resume
 
-A fresh worker is the default; resuming is the exception you must be able to justify. What the evidence supports (numbers and sources: `~/.claude/skills/delegate/references/resuming.md`):
+A fresh worker is the default; resuming is the exception you must be able to justify. What the evidence supports (numbers and sources: `${CLAUDE_SKILL_DIR}/references/resuming.md`):
 - History is mostly dead weight when the task can be re-briefed from disk. In the one direct test (DeepSeek Flash and a model that is not a worker here; 300-440K-token histories) delivery was 3/3 either way for both; that other model was much faster fresh (2.7 minutes against 14), DeepSeek faster resumed (3.0 against 6.8; measured on an earlier build than 1214).
 - A worker that went wrong keeps its wrong framing, and a picture of files that may have changed since.
 - Very long contexts degrade retrieval and reasoning, and long trajectories compound errors. Long-document scores per worker are in `references/resuming.md`.
@@ -79,7 +79,7 @@ A fresh worker is the default; resuming is the exception you must be able to jus
 Resuming has a real benefit as well: the worker skips re-orienting.
 
 ```
-~/.claude/skills/delegate/scripts/delegate resume RUN_ID [-T SECS] [-f FILE] <<'EOF'
+"${CLAUDE_SKILL_DIR}/scripts/delegate" resume RUN_ID [-T SECS] [-f FILE] <<'EOF'
 <short follow-up, not a new brief>
 EOF
 ```
@@ -101,10 +101,10 @@ The follow-up is one to three lines (what to skip, what to finish first); the wo
 
 ## Steer
 
-Steering sends a message to a worker that is working right now. It is for one situation: something changed or turned up after you started the worker, the worker should act on it now, and letting it finish first would waste its work. Examples: a requirement changed, you found the approach cannot work, the file it is building on is being replaced, a new goal that belongs to the same task, an instruction to stop. Details, per-CLI mechanics and evidence: `~/.claude/skills/delegate/references/steering.md`.
+Steering sends a message to a worker that is working right now. It is for one situation: something changed or turned up after you started the worker, the worker should act on it now, and letting it finish first would waste its work. Examples: a requirement changed, you found the approach cannot work, the file it is building on is being replaced, a new goal that belongs to the same task, an instruction to stop. Details, per-CLI mechanics and evidence: `${CLAUDE_SKILL_DIR}/references/steering.md`.
 
 ```
-~/.claude/skills/delegate/scripts/delegate steer RUN_ID [--now] <<'EOF'
+"${CLAUDE_SKILL_DIR}/scripts/delegate" steer RUN_ID [--now] <<'EOF'
 <what changed and what to do about it: one to three lines>
 EOF
 ```

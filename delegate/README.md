@@ -21,7 +21,9 @@ Requires Python 3.8+ (stdlib only; the `scripts/delegate` launcher tries `python
 
 The skill sets no `allowed-tools`, so it neither restricts nor pre-approves anything. If Claude Code asks before each delegate call, add this to `permissions.allow` in `~/.claude/settings.json`:
 
-    "Bash(~/.claude/skills/delegate/scripts/delegate *)"
+    "Bash(\"<skill dir>/scripts/delegate\" *)"
+
+`<skill dir>` is the absolute folder the skill is installed in, spelled as it appears in the command Claude Code asks you to approve.
 
 
 ## What Claude passes vs. what the script adds
