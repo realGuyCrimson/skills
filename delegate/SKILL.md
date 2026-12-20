@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Hand work to two cheaper worker models through their own CLIs, DeepSeek V4.1 Flash (OpenCode) and Gemini 4 Hydrogen (Antigravity), while you plan and decide. Use BEFORE you do any of these yourself - implement an already-planned feature, make a bulk edit or mechanical refactor, write or run tests, review a worker's changes, drive a browser, or understand images, video, audio or PDFs. Also use when the user says delegate, worker, swarm, DeepSeek, Gemini, OpenCode or Antigravity. Not for web or social research (use web-research or last30days).
+description: Hand work to two cheaper worker models through their own CLIs, DeepSeek V4.1 Flash (OpenCode) and Gemini Helium (Antigravity), while you plan and decide. Use BEFORE you do any of these yourself - implement an already-planned feature, make a bulk edit or mechanical refactor, write or run tests, review a worker's changes, drive a browser, or understand images, video, audio or PDFs. Also use when the user says delegate, worker, swarm, DeepSeek, Gemini, OpenCode or Antigravity. Not for web or social research (use web-research or last30days).
 ---
 
 # Delegate
@@ -45,10 +45,10 @@ EOF
 - As soon as a run starts, the wrapper prints `[delegate] started run=ID ...` on stderr. In a background call that line is in the call's output while the worker is still working, and it is how you get the id to steer it (see Steer).
 - Foreground calls die at about 10 minutes. For long tasks or parallel workers, issue the calls with Bash `run_in_background` and collect results as they finish. A foreground call blocks you until the worker is done, so you cannot steer it.
 
-Before your first delegation in a session, read `~/.claude/skills/delegate/references/prompting.md` (short). Before you choose an effort, run `~/.claude/skills/delegate/scripts/delegate models ALIAS`: it prints raw scores per effort level, with the same benchmarks for both models, and the CLI's quirks.
+Before your first delegation in a session, read `~/.claude/skills/delegate/references/prompting.md` (short). Before you choose an effort, run `~/.claude/skills/delegate/scripts/delegate models ALIAS`: it prints what reviewers and heavy users report (weigh that above the scores), raw scores per effort level with the same benchmarks for both models, and the CLI's quirks.
 
 ## Effort
-`low` mechanical or fully specified edits, running a known command. `medium` standard feature work and test writing. `high` ambiguous bugs, adversarial testing, tricky logic. `xhigh`/`max` are the deepest reasoning settings; published scores do not always rise with effort (see `models ALIAS`).
+`low` mechanical or fully specified edits, running a known command. `medium` standard feature work and test writing. `high` ambiguous bugs, adversarial testing, tricky logic. `xhigh`/`max` are the deepest reasoning settings; published scores do not always rise with effort (see `models ALIAS`). On gemini, give any task that runs commands `medium` or higher: its terminal scores collapse at `low`.
 
 Note: User recommends `high` setting for everything in general.
 
@@ -66,7 +66,7 @@ Note: User recommends `high` setting for everything in general.
 - The browser may be signed in as the user. The brief states the exact actions allowed; purchases, messages, posts, deletions and submissions only when the user asked for them.
 
 ## Media
-Name the files in the brief by path (`-r media`), with the questions to answer. Files outside the working directory work too. Checked on 2026-12-05 at low effort with a PNG, a PDF, a WAV recording and an MP4 with speech: one small file each, all answered correctly. Long or large files were not tried.
+Name the files in the brief by path (`-r media`), with the questions to answer. Files outside the working directory work too. Checked with small files only, all answered correctly: a PNG, a PDF, a WAV recording and an MP4 with speech (2026-12-05, Gemini 4 Hydrogen, low effort), and a brief on-screen error in a 12 s video (2026-12-19, Helium, high). Long or large files were not tried.
 
 ## Resume
 

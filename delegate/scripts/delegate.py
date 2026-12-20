@@ -525,7 +525,7 @@ def agy_slug(m, effort=None):
         return m["id"]
     want = [w.lower() for w in m.get("match", [])]
     hits = [t for t in tokens if want and all(w in t.lower() for w in want)]
-    if effort:  # some agy builds bake the effort into the slug (e.g. gemini-4-hydrogen-high)
+    if effort:  # some agy builds bake the effort into the slug (e.g. gemini-helium-high)
         exact = [t for t in hits if t.lower().endswith("-" + effort.lower())]
         if exact:
             return min(exact, key=len)

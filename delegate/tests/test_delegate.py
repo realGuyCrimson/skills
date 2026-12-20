@@ -32,7 +32,8 @@ def out(s, err=False):
 if args[:1] == ["--version"]:
     print(name + " 9.9.9"); sys.exit(0)
 if name == "agy" and args[:1] == ["models"]:
-    print("gemini-4-hydrogen   Gemini 4 Hydrogen\ngemini-3.1-pro-low  Gemini 3.1 Pro (Low)"); sys.exit(0)
+    print("".join("gemini-helium-%s  Gemini Helium (%s)\n" % (e, e) for e in ("low", "medium", "high", "xhigh"))
+          + "gemini-3.1-pro-low  Gemini 3.1 Pro (Low)"); sys.exit(0)
 if name == "opencode" and args[:2] == ["run", "--help"]:
     print("--variant  model variant\n--format  output format\n--archived\n--title\n--session  session id\n--file\n--agent"); sys.exit(0)
 if "--help" in args:
@@ -314,10 +315,12 @@ class T(unittest.TestCase):
         r, c = self.run_d("run", "-m", "gemini", "-e", "medium", "-t", "read")
         self.assertIn("STATUS: done", r.stdout)  # report pulled out of the stream-json events
         a = c[0]["args"]
-        self.assertEqual(a[:4], ["--model", "gemini-4-hydrogen", "--effort", "medium"])
+        self.assertEqual(a[:4], ["--model", "gemini-helium-medium", "--effort", "medium"])
         self.assertEqual(a[a.index("--output-format") + 1], "stream-json")
         self.assertNotIn("-p", a)  # headless via stdin first
         self.assertTrue(c[0]["stdin"].startswith("TASK:"))
+        _, c = self.run_d("run", "-m", "gemini", "-t", "read")  # no -e: default_effort picks the slug
+        self.assertEqual(c[-1]["args"][:4], ["--model", "gemini-helium-high", "--effort", "high"])
 
     def test_agy_pty_fallback(self):
         r, c = self.run_d("run", "-m", "gemini", "-e", "low", mode="tty-only")
@@ -425,7 +428,7 @@ class T(unittest.TestCase):
         self.assertIn(f"run={rid} turn=2", r.stdout)
         self.assertIn("STATUS: done", r.stdout)
         a = c[0]["args"]
-        self.assertEqual(a[:4], ["--model", "gemini-4-hydrogen", "--effort", "low"])
+        self.assertEqual(a[:4], ["--model", "gemini-helium-low", "--effort", "low"])
         self.assertEqual(a[a.index("--conversation") + 1], rec["session"])
         self.assertEqual(self.denied(a), ["command(*)"])  # tool level re-applied, not widened
         s = c[0]["stdin"]

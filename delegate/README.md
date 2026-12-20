@@ -5,7 +5,7 @@ Claude plans and decides. Two cheaper models do the labor through their own CLIs
 | alias | CLI | model id (models.json) |
 |---|---|---|
 | deepseek | `opencode run` | opencode-go/deepseek-v4.1-flash |
-| gemini | `agy -p` (Antigravity) | gemini-4-hydrogen (slug auto-matched via `agy models`) |
+| gemini | `agy -p` (Antigravity) | gemini-helium (slug auto-matched via `agy models`) |
 
 ## Install
 

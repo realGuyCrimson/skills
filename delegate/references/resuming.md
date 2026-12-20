@@ -15,14 +15,14 @@ Cost is **not** one of the reasons. Providers discount replayed history heavily 
 
 ## Long-context scores per worker
 
-Raw scores by effort level, from the benchleader.com model pages (gemini fetched 2026-12-05, deepseek 2026-12-18). AA-LCR: documents of 10K-100K tokens. MLCR: long medical records. n/p = not published there. DeepSeek is the 1214 build; its predecessor 1017 scored AA-LCR 82.7% and MLCR 26.7% at max, and AA-LCR has not been run on 1214.
+Raw scores by effort level, from the benchleader.com model pages (read 2026-12-19; gemini is Helium). AA-LCR: documents of 10K-100K tokens. MLCR: long medical records. n/p = not published there. DeepSeek is the 1214 build; its predecessor 1017 scored AA-LCR 82.7% and MLCR 26.7% at max, and AA-LCR has not been run on 1214.
 
 | worker | window | AA-LCR v1.1 | MLCR |
 |---|---|---|---|
-| gemini | 1M | low n/p, medium n/p, high n/p, xhigh n/p | low 22.2%, medium 20.0%, high 27.2%, xhigh 21.1% |
+| gemini | 1M, agy compacts at 512K | low n/p, medium n/p, high n/p, xhigh n/p | low n/p, medium n/p, high n/p, xhigh n/p |
 | deepseek | 1M | low n/p, medium n/p, high n/p, max n/p | low n/p, medium n/p, high n/p, max 32.2% |
 
-These are short-document tests at 10K-100K tokens. They say little about a worker that has been running for hours, and the 1M windows are capacities nobody has measured recall across. What heavy users of DeepSeek report (details in `delegate models deepseek`, field section):
+These are short-document tests at 10K-100K tokens. They say little about a worker that has been running for hours, and no independent test has measured recall across the 1M windows (for Helium, Google reports 86.8% on a 256K-1M graph-traversal test; vendor figure, and agy compacts halfway through that range). What heavy users of DeepSeek report (details in `delegate models deepseek`, field section):
 - The one degeneration report is from the 1017 build: at about 488K prompt tokens it answered correctly, then wrote a long run of 'stop' phrases and fake harness markup, with the same shape one turn earlier.
 - Artificial Analysis's long-horizon runs of 1214 used up the whole 1M in about 41% of Terminal-Bench-Science attempts because its harness never compacts; DeepSeek's own compacting run scores 46.5% against AA's 30.5%. Long-session benchmark scores therefore overstate how much context a real session needs and understate what compaction recovers.
 - 1214 reads fewer tokens than 1017 for the same job (about 2x fewer in two independent tests), so a worker stays further from the ceiling. The 3.0 against 6.8 minute resume figure above was measured on an earlier build.
@@ -70,5 +70,6 @@ If a CLI never printed an id (a crash before startup), the header says `resumabl
 - Anthropic: engineering/effective-context-engineering-for-ai-agents, engineering/effective-harnesses-for-long-running-agents, research/harness-design-long-running-apps.
 - arXiv 2609.01660 "How Fast Do Agents Rot?"; arXiv 2610.31710 "Compact-Bench"; arXiv 2607.27283 "Benchmarking the Residual" (a position paper arguing that long-horizon failure should be separated from compounding errors before it is blamed on context).
 - cachemeter.dev (a third-party reading of Google's docs, source of the implicit-caching terms).
-- benchleader.com model pages (long-context scores: gemini 2026-12-05, deepseek 2026-12-18).
+- benchleader.com model pages (long-context scores, read 2026-12-19).
+- blog.google, "Introducing Gemini Helium", 2026-12-18 (the graph-traversal figure).
 - Artificial Analysis AA-LCR and MLCR, as carried by those pages.

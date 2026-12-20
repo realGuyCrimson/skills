@@ -1,38 +1,70 @@
 {
-  "_readme": "Registry for the delegate skill. Edit here when a new model version ships (change 'id', and 'match' for agy). 'efforts' are the NATIVE effort names each CLI accepts. 'brief' and 'bench' hold raw scores only, with the same benchmarks from the same sources for every model (benchleader.com model pages and swe-marathon.org; gemini fetched 2026-12-05, deepseek refreshed 2026-12-18); keep it that way: no rankings, comparisons or judgements. n/p = not published there. Effort levels, harnesses and dates of runs differ between benchmarks. 'field' (optional, printed by `models ALIAS`) holds what reviewers and heavy users report, each item naming its build, source and weight; it is where judgements belong, and it outranks 'bench' when the two disagree. Do not put a number in 'field' that no source measured.",
+  "_readme": "Registry for the delegate skill. Edit here when a new model version ships (change 'id', and 'match' for agy). 'efforts' are the NATIVE effort names each CLI accepts. 'brief' and 'bench' hold raw scores only, with the same benchmarks from the same sources for every model (benchleader.com model pages and swe-marathon.org; both read 2026-12-19); keep it that way: no rankings, comparisons or judgements. n/p = not published there. Effort levels, harnesses and dates of runs differ between benchmarks. 'field' (optional, printed by `models ALIAS`) holds what reviewers and heavy users report, each item naming its build, source and weight; it is where judgements belong, and it outranks 'bench' when the two disagree. Do not put a number in 'field' that no source measured.",
   "models": {
     "gemini": {
-      "aliases": ["gemini-hydrogen", "gemini-4-hydrogen", "hydrogen", "gemini-latest"],
+      "aliases": ["gemini-helium", "helium", "gemini-latest"],
       "cli": "agy",
-      "id": "gemini-4-hydrogen",
-      "match": ["4", "hydrogen"],
+      "id": "gemini-helium",
+      "match": ["gemini", "helium"],
       "efforts": ["low", "medium", "high", "xhigh"],
-      "default_effort": "medium",
-      "ctx": "1M",
-      "brief": "at xhigh: AA Index 54.1, TB4.1 55.0%, SWE-Marathon 46.7%, AA-LCR n/p, MLCR 21.1%",
+      "default_effort": "high",
+      "ctx": "512K",
+      "brief": "at high: AA Index 49.8, TB4.1 58.1%, SWE-Marathon n/p, AA-LCR n/p, MLCR n/p",
       "notes": [
-        "No 'minimal' effort level; low is the floor.",
+        "No 'minimal' effort level in agy; low is the floor.",
+        "Context: the model's window is 1M, but agy 1.6.1 compacts against 512,000 (max_context_tokens in a Helium run's conversation database, checked 2026-12-19). AGY_CLI_AUTO_COMPACT_OVERRIDE changes it.",
         "Run through Antigravity (agy). Print mode has had silent-empty-stdout bugs without a TTY; the wrapper retries under a PTY automatically.",
+        "A headless run can hang when a command the worker pushed to the background never exits (agy issue 2541, open, reproduced on 1.6.1). In test and build briefs, tell it to stop every server or watcher it starts.",
+        "Video: agy 1.6.1's read_file takes a time range and a frame rate (the worker reports a 24 fps cap). Checked 2026-12-19 on a 12 s clip: a banner visible for 11 frames was found, with its timestamps, both when the brief asked for 10+ fps and when it did not.",
         "Resume: conversation id comes from the stream-json init event; usage counters in its output are cumulative across turns.",
         "Steer: interrupt and resume. agy queues a message behind the running turn instead of injecting it, so the wrapper cuts the step in progress and resumes the conversation with the message; the worker is told to re-check the disk."
       ],
       "bench": [
-        "AA Intelligence Index v5.0.1: low 26.9 | medium 41.1 | high 51.0 | xhigh 54.1",
-        "Terminal-Bench 4.1 (AA): low 6.6% | medium 28.3% | high 56.1% | xhigh 55.0%",
-        "Terminal-Bench-Science 0.1 (AA): low 2.4% | medium 15.2% | high 41.4% | xhigh 49.5%",
-        "FrontierCode 2.0 (AA): low 9.3% | medium 31.5% | high 36.3% | xhigh 39.0%",
-        "AutomationBench: low 60.5% | medium 72.0% | high 74.4% | xhigh 76.1%",
-        "AA-Briefcase v1.1: low 948 | medium 1296 | high 1494 | xhigh 1566",
-        "AA-Omniscience v1.1: accuracy: low 46.2% | medium 48.3% | high 48.2% | xhigh 50.5%",
-        "AA-Omniscience v1.1: non-hallucination: low 81.2% | medium 87.5% | high 91.3% | xhigh 91.5%",
+        "AA Intelligence Index v5.1: low 25.1 | medium 39.9 | high 49.8 | xhigh 54.8",
+        "Terminal-Bench 4.1 (AA): low 9.6% | medium 39.4% | high 58.1% | xhigh 61.6%",
+        "Terminal-Bench 4.1 (Vals): low n/p | medium n/p | high 47.0% | xhigh n/p",
+        "Terminal-Bench-Science 0.1 (AA): low 2.4% | medium 31.4% | high 50.0% | xhigh 59.0%",
+        "FrontierCode 2.0 (AA): low 9.6% | medium 23.8% | high 37.1% | xhigh 40.2%",
+        "AutomationBench: low 60.7% | medium 69.8% | high 80.5% | xhigh 85.2%",
+        "AA-Briefcase v1.1: low 1197 | medium 1518 | high 1653 | xhigh 1753",
+        "AA-Omniscience v1.1: accuracy: low 51.2% | medium 52.9% | high 53.8% | xhigh 55.9%",
+        "AA-Omniscience v1.1: non-hallucination: low 70.3% | medium 80.1% | high 84.2% | xhigh 81.9%",
         "AA-LCR v1.1: low n/p | medium n/p | high n/p | xhigh n/p",
-        "MLCR: low 22.2% | medium 20.0% | high 27.2% | xhigh 21.1%",
-        "LiveBench Long Agentic: low n/p | medium n/p | high n/p | xhigh 61.8%",
-        "FrontierSWE: low n/p | medium n/p | high 53.1% | xhigh n/p",
-        "Vending-Bench 2: 14549.5 (effort not stated)",
-        "SWE-Marathon 1.2: low n/p | medium n/p | high n/p | xhigh 46.7%"
+        "MLCR: low n/p | medium n/p | high n/p | xhigh n/p",
+        "LiveBench Long Agentic: low n/p | medium n/p | high n/p | xhigh 72.0%",
+        "FrontierSWE: low n/p | medium n/p | high n/p | xhigh n/p",
+        "Vending-Bench 2: low n/p | medium n/p | high n/p | xhigh n/p",
+        "SWE-Marathon 1.2: low n/p | medium n/p | high n/p | xhigh n/p"
       ],
-      "sources": ["benchleader.com/models/gemini-4-hydrogen", "swe-marathon.org"]
+      "sources": ["benchleader.com/models/gemini-helium (data as of 2026-12-19)", "swe-marathon.org"],
+      "field": [
+        "FIELD EVIDENCE, checked 2026-12-19, one day after release (2026-12-18), and weighted above 'bench'. None of it is long-term use; most items are one person's runs. Google's own claims are left out unless marked.",
+        "Real issues, blind-judged (antonshubin.com, 10 GitHub issues, medium, agy 1.6.0, one Claude and one GPT judge): Helium preferred over Hydrogen 15 votes to 5, 36.6% less time, 15.3% less cost, 27.7% fewer output tokens. Each passed 7/10 by the last round. Helium lost both security tasks and once guessed a CLI flag wrong.",
+        "Spec ticket in Go (r/AntigravityGoogle, u/Horror_Director5330, high, agy, one ticket, diffs blind-audited by GPT-6.3 Astra): 37% faster than Hydrogen, about half the quota, and no O(N^2) scan where Hydrogen wrote one. But the first pass was rougher: its spec-review subagent caught 8 real gaps against 1 for Hydrogen, and its UI contrast was weaker. Give it checkable acceptance criteria and run tests or a review on what it writes.",
+        "Read-only review (r/google_antigravity, u/WideEyedVoid, medium, one React Native codebase): about 1.8x faster than Hydrogen with the same top three findings, a little less thorough at tracing callers. In a review brief, name the callers and failure paths to follow.",
+        "Self-reports and failure paths (AICodeKing, extra high, six parallel app builds in the agy CLI): builds that passed their own tests still failed in use: one reported success after the device rejected the change, one deleted a saved entry during a cleanup it said would keep it, and one could overwrite or delete files outside its storage folder. Passing tests it wrote itself are not proof; test destructive and error paths.",
+        "Who reviews it: Anton Shubin's earlier comparison (antonshubin.com, 2026-12-15, Hydrogen) found each AI judge favouring its own vendor. Do not let Gemini be the only reviewer of Gemini's own work.",
+        "Negative impressions, weak weight (single users on HN, r/google_antigravity, r/GoogleGeminiAI, r/GoogleGemini, LINUX DO): searches and checks less than Hydrogen, says a thing does not exist without looking, weaker UI changes, tool-call failures in the Gemini app (not agy). Positive impressions: much faster and easy on quota. Ask for file:line or command output behind any claim that matters.",
+        "Fabrication: Google says it fabricates nearly half as often as Hydrogen (vendor, internal); AA's knowledge test has it hallucinating more (18% against Hydrogen's 8% at xhigh, 30% at low). Both can be true of different tasks; do not rely on it from memory.",
+        "Not simply better than Hydrogen: Artificial Analysis ranks it above, but Vals (high) puts it below on the Vals Index (63.55% vs 67.30%), Terminal-Bench 4.1 (46.97% vs 53.54%) and code migration (19.5 points lower), while finishing in 9.2 minutes against 32.2. Split long migrations into small tickets.",
+        "Effort: AA scores fall steeply below high (Index 49.8 high, 39.9 medium, 25.1 low; Terminal-Bench 4.1 58.1%, 39.4%, 9.6%), yet Anton Shubin (ten GitHub issues, security ones excepted) and Gaurav Tiwari (short prompts) found medium good, and Google says medium is calibrated higher than Hydrogen's (vendor). Keep high as the default; use medium for tightly specified work; keep low for lookups, not for anything that runs commands or must be right.",
+        "Media (flaviocopes.com, API not agy): a video transcript with 1 error in 822 words; the API's default frame sampling missed a banner that 5 fps caught (see 'notes' for how agy did)."
+      ],
+      "field_sources": [
+        "blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-helium",
+        "docs.cloud.google.com/gemini/platform/models/guides/gemini-helium",
+        "artificialanalysis.ai/articles/gemini-helium",
+        "vals.ai/models/google_gemini-helium",
+        "antonshubin.com/blog/gemini-helium-vs-hydrogen and /blog/neon-hydrogen-carbon-fable-agent-costs",
+        "reddit.com/r/AntigravityGoogle/comments/1yoj1q7",
+        "reddit.com/r/google_antigravity/comments/1yo0ygh",
+        "youtube.com/watch?v=Ri_Mdxh_KPM (AICodeKing)",
+        "flaviocopes.com/gemini-helium",
+        "gauravtiwari.org/gemini-helium-review",
+        "news.ycombinator.com/item?id=50953587",
+        "reddit.com/r/google_antigravity/comments/1yo4442, /1ynzz6j; reddit.com/r/GoogleGeminiAI/comments/1ynyeei; reddit.com/r/GoogleGemini/comments/1yoew2v; linux.do/t/topic/3388272",
+        "github.com/google-antigravity/antigravity-cli/issues/2541"
+      ]
     },
     "deepseek": {
       "aliases": ["deepseek", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1214", "ds"],
@@ -42,10 +74,10 @@
       "efforts": ["low", "medium", "high", "max"],
       "default_effort": "high",
       "ctx": "1M",
-      "brief": "at max: AA Index 40.6, TB4.1 53.0%, SWE-Marathon n/p, AA-LCR n/p, MLCR 32.2%",
+      "brief": "at high: AA Index 35.6, TB4.1 52.5%, SWE-Marathon n/p, AA-LCR n/p, MLCR n/p",
       "notes": [
         "Native effort is a continuous 1-100 dial; OpenCode variant names for it are provider-specific.",
-        "The 1214 build (released 2026-12-14, same endpoint name and price) supersedes 1017, which superseded the original V4.1 Flash. Scores in 'bench' are the 1214 build's, at max effort only (no other effort level has published scores yet). SWE-Marathon lists 'DeepSeek V4.1 Flash [max]' at 29.2% without a build, so it is not carried over here.",
+        "The 1214 build (released 2026-12-14, same endpoint name and price) supersedes 1017, which superseded the original V4.1 Flash. Scores in 'bench' are the 1214 build's, at high and max (low and medium are not published). SWE-Marathon lists 'DeepSeek V4.1 Flash [max]' at 29.2% without a build, so it is not carried over here.",
         "OpenCode keeps the id opencode-go/deepseek-v4.1-flash. Its Go catalog (opencode.ai/zen/go/v1/models) and models.dev (PR 16469, merged 2026-12-14) name it 'DeepSeek V4.1 Flash 1214'; the plain Zen catalog served a mix of 1017 and 1214 on release day. A worker cannot confirm its own build. The effect of the effort variants is not verified.",
         "Resume: sessionID comes from the first JSON event (sessions are created archived).",
         "Steer: live, through opencode's service API (delivery steer): the worker takes it at its next step. The agent loop lives in the service and survives the death of `opencode run`, so the wrapper stops a killed worker with session.interrupt; without `opencode api` a timed-out worker may keep running."
@@ -64,14 +96,15 @@
         "Harness changes scores by more than the version does: Terminal-Bench 4.1 reads 61.1% (DeepSeek, Claude Code), 53.0% (AA, mini-swe-agent), 45.0% (Vals). AA's own DeepSeek Harness Coding Agent Index, which compacts, puts 1214 at 49 (1017: 37) for $0.43 a task with 97% of input served from cache."
       ],
       "bench": [
-        "AA Intelligence Index v5.0.1: low n/p | medium n/p | high n/p | max 40.6 (AA's own page now shows 41 on v5.0.2)",
-        "Terminal-Bench 4.1 (AA): low n/p | medium n/p | high n/p | max 53.0%",
-        "Terminal-Bench-Science 0.1 (AA): low n/p | medium n/p | high n/p | max 30.5%",
-        "FrontierCode 2.0 (AA): low n/p | medium n/p | high n/p | max 28.4%",
-        "AutomationBench: low n/p | medium n/p | high n/p | max 73.4%",
-        "AA-Briefcase v1.1: low n/p | medium n/p | high n/p | max 1635",
-        "AA-Omniscience v1.1: accuracy: low n/p | medium n/p | high n/p | max 38.8%",
-        "AA-Omniscience v1.1: non-hallucination: low n/p | medium n/p | high n/p | max 35.8%",
+        "AA Intelligence Index v5.1: low n/p | medium n/p | high 35.6 | max 37.7",
+        "Terminal-Bench 4.1 (AA): low n/p | medium n/p | high 52.5% | max 53.0%",
+        "Terminal-Bench 4.1 (Vals): low n/p | medium n/p | high n/p | max 45.0%",
+        "Terminal-Bench-Science 0.1 (AA): low n/p | medium n/p | high 23.3% | max 30.5%",
+        "FrontierCode 2.0 (AA): low n/p | medium n/p | high 26.9% | max 28.4%",
+        "AutomationBench: low n/p | medium n/p | high 74.4% | max 75.8%",
+        "AA-Briefcase v1.1: low n/p | medium n/p | high 1622 | max 1634",
+        "AA-Omniscience v1.1: accuracy: low n/p | medium n/p | high 37.8% | max 38.8%",
+        "AA-Omniscience v1.1: non-hallucination: low n/p | medium n/p | high 40.3% | max 35.8%",
         "AA-LCR v1.1: low n/p | medium n/p | high n/p | max n/p",
         "MLCR: low n/p | medium n/p | high n/p | max 32.2%",
         "LiveBench Long Agentic: low n/p | medium n/p | high n/p | max 45.8%",
@@ -79,8 +112,22 @@
         "Vending-Bench 2: low n/p | medium n/p | high n/p | max n/p",
         "SWE-Marathon 1.2: low n/p | medium n/p | high n/p | max n/p"
       ],
-      "sources": ["benchleader.com/models/deepseek-v4-1-flash-1214 (data as of 2026-12-17)", "swe-marathon.org"],
-      "field_sources": ["api-docs.deepseek.com/news/news261214", "artificialanalysis.ai/models/deepseek-v4-1-flash", "alphasignal.ai (AA Coding Agent Index and context-exhaustion write-ups)", "bito.ai/blog/deepseek-v4-1-flash-1214-vs-1017", "zenn.dev/petittomato/articles/ai-model-cost-performance-8", "modelbrief.app/deepseek-v4-1-flash-1214 (Requesty, ComputingForGeeks, Heabsy summaries)", "project-maya issue 1777", "news.ycombinator.com/item?id=50890044", "github.com/deepseek-ai/deepseek-harness discussions 15193 and 15962", "antheia.win sspai nine-task summary", "aihubmix.com 1214 migration note", "moot.fyi PawelHuryn 105-bug test", "opencode.ai/zen/go/v1/models; github.com/anomalyco/models.dev PR 16469 and 16500"]
+      "sources": ["benchleader.com/models/deepseek-v4-1-flash-1214 (data as of 2026-12-19)", "swe-marathon.org"],
+      "field_sources": [
+        "api-docs.deepseek.com/news/news261214",
+        "artificialanalysis.ai/models/deepseek-v4-1-flash",
+        "alphasignal.ai (AA Coding Agent Index and context-exhaustion write-ups)",
+        "bito.ai/blog/deepseek-v4-1-flash-1214-vs-1017",
+        "zenn.dev/petittomato/articles/ai-model-cost-performance-8",
+        "modelbrief.app/deepseek-v4-1-flash-1214 (Requesty, ComputingForGeeks, Heabsy summaries)",
+        "project-maya issue 1777",
+        "news.ycombinator.com/item?id=50890044",
+        "github.com/deepseek-ai/deepseek-harness discussions 15193 and 15962",
+        "antheia.win sspai nine-task summary",
+        "aihubmix.com 1214 migration note",
+        "moot.fyi PawelHuryn 105-bug test",
+        "opencode.ai/zen/go/v1/models; github.com/anomalyco/models.dev PR 16469 and 16500"
+      ]
     }
   }
 }
